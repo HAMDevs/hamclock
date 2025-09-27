@@ -9,6 +9,8 @@
 // platform
 #if defined (_IS_ESP8266)
 const char platform[] = "ESPHamClock";
+#elif defined(_IS_LINUX_ARMBIAN)
+const char platform[] = "HamClock-armbian";
 #elif defined(_IS_LINUX_RPI)
 const char platform[] = "HamClock-rpi";
 #elif defined(_IS_LINUX)
@@ -17,6 +19,8 @@ const char platform[] = "HamClock-linux";
 const char platform[] = "HamClock-apple";
 #elif defined (_IS_FREEBSD)
 const char platform[] = "HamClock-FreeBSD";
+#elif defined (_IS_NETBSD)
+const char platform[] = "HamClock-NetBSD";
 #else
 const char platform[] = "HamClock-UNIX";
 #endif
@@ -79,8 +83,6 @@ typedef enum {
 } DemoChoice;
 static bool runDemoChoice (DemoChoice choice, bool &slow, char msg[], size_t msg_len);
 
-// hack around frame buffer readback weirdness that requires ignoring the very first pixel
-static bool first_pixel = true;
 
 // some color names culled from rgb.txt
 typedef struct {
@@ -250,27 +252,27 @@ bool parseWebCommand (WebArgs &wa, char line[], size_t line_len)
                 state = PWC_LOOKING_4_VALUE;                    // now look for value
             } else if (*line == '&') {
                 *line = '\0';                                   // terminate name
-                if (!setWCValue (wa, strtrim(name), NULL, line0, line_len))
+                if (!setWCValue (wa, strTrimAll(name), NULL, line0, line_len))
                     return (false);
                 name = line + 1;                                // start next name
                 value = NULL;                                   // no value yet
             } else if (*line == '\0') {
                 if (name[0] == '\0')
                     return (true);                              // no name at all is ok
-                return (setWCValue (wa, strtrim(name), strtrim(value), line0, line_len));
+                return (setWCValue (wa, strTrimAll(name), strTrimAll(value), line0, line_len));
             }
             break;
 
         case PWC_LOOKING_4_VALUE:
             if (*line == '&') {
                 *line = '\0';                                   // terminate value
-                if (!setWCValue (wa, strtrim(name), strtrim(value), line0, line_len))
+                if (!setWCValue (wa, strTrimAll(name), strTrimAll(value), line0, line_len))
                     return (false);
                 name = line + 1;                                // start next name
                 value = NULL;                                   // no value yet
                 state = PWC_LOOKING_4_NAME;                     // now look for name
             } else if (*line == '\0') {
-                return (setWCValue (wa, strtrim(name), strtrim(value), line0, line_len));
+                return (setWCValue (wa, strTrimAll(name), strTrimAll(value), line0, line_len));
             }
             break;
         }
@@ -472,70 +474,31 @@ static bool getWiFiCaptureBMP(WiFiClient &client, char *unused_line, size_t line
     (void)(unused_line);
     (void)(line_len);
 
-    #define CORESZ 14                           // always 14 bytes at front
-    #define HDRVER 108                          // BITMAPV4HEADER, also n bytes in subheader
-    #define BHDRSZ (CORESZ+HDRVER)              // total header size
-    uint8_t buf[300];                           // any modest size ge BHDRSZ and mult of 2
+    // hack around frame buffer readback weirdness that requires ignoring the very first pixel
+    static bool first_pixel = true;
 
-    resetWatchdog();
-
-    // build BMP header 
-    uint32_t npix = BUILD_W*BUILD_H;            // n pixels
-    uint32_t nbytes = npix*2;                   // n bytes of image data
-
-    // 14 byte header common to all formats
-    buf[0] = 'B';                               // id
-    buf[1] = 'M';                               // id
-    *((uint32_t*)(buf+ 2)) = BHDRSZ+nbytes;     // total file size: header + pixels
-    *((uint16_t*)(buf+ 6)) = 0;                 // reserved 0
-    *((uint16_t*)(buf+ 8)) = 0;                 // reserved 0
-    *((uint32_t*)(buf+10)) = BHDRSZ;            // offset to start of pixels
-
-    // we use BITMAPV4INFOHEADER which supports RGB565
-    *((uint32_t*)(buf+14)) = HDRVER;            // subheader type
-    *((uint32_t*)(buf+18)) = BUILD_W;           // width
-    *((uint32_t*)(buf+22)) = -BUILD_H;          // height, neg means starting at the top row
-    *((uint16_t*)(buf+26)) = 1;                 // n planes
-    *((uint16_t*)(buf+28)) = 16;                // bits per pixel -- 16 RGB565 
-    *((uint32_t*)(buf+30)) = 3;                 // BI_BITFIELDS to indicate RGB bitmasks are present
-    *((uint32_t*)(buf+34)) = nbytes;            // image size in bytes
-    *((uint32_t*)(buf+38)) = 0;                 // X pixels per meter -- 0 is don't care
-    *((uint32_t*)(buf+42)) = 0;                 // Y pixels per meter -- 0 is don't care
-    *((uint32_t*)(buf+46)) = 0;                 // colors in table
-    *((uint32_t*)(buf+50)) = 0;                 // important colors
-    *((uint32_t*)(buf+54)) = 0xF800;            // red mask
-    *((uint32_t*)(buf+58)) = 0x07E0;            // green mask
-    *((uint32_t*)(buf+62)) = 0x001F;            // blue mask
-    *((uint32_t*)(buf+66)) = 0;                 // alpha mask
-    *((uint32_t*)(buf+70)) = 1;                 // CSType: 1 means ignore all the remaining fields!
-    *((uint32_t*)(buf+74)) = 0;                 // RedX
-    *((uint32_t*)(buf+78)) = 0;                 // RedY
-    *((uint32_t*)(buf+82)) = 0;                 // RedZ
-    *((uint32_t*)(buf+86)) = 0;                 // GreenX
-    *((uint32_t*)(buf+90)) = 0;                 // GreenY
-    *((uint32_t*)(buf+94)) = 0;                 // GreenZ
-    *((uint32_t*)(buf+99)) = 0;                 // BlueX
-    *((uint32_t*)(buf+102)) = 0;                // BlueY
-    *((uint32_t*)(buf+106)) = 0;                // BlueZ
-    *((uint32_t*)(buf+110)) = 0;                // GammaRed
-    *((uint32_t*)(buf+114)) = 0;                // GammaGreen
-    *((uint32_t*)(buf+118)) = 0;                // GammaBlue
-
+    // build BMP header
+    const int bpp = sizeof(uint16_t);                   // bytes per pixel
+    uint8_t *hdr;                                       // must free!
+    int hdr_len;
+    int n_bytes;                                        // total bytes in file
+    createBMP565Header (hdr, hdr_len, n_bytes, BUILD_W, BUILD_H);
+    
     // send the web page header
     resetWatchdog();
     client.println ("HTTP/1.0 200 OK");
     sendUserAgent (client);
     client.println ("Content-Type: image/bmp");
     client.println ("Cache-Control: no-cache");
-    client.print ("Content-Length: "); client.println (BHDRSZ+nbytes);
+    client.print ("Content-Length: "); client.println (n_bytes);
     client.println ("Connection: close\r\n");
     // Serial.println("web header sent");
 
-    // send the image header
-    client.write ((uint8_t*)buf, BHDRSZ);
-    // Serial.println("img header sent");
+    // send the image header then free
+    client.write (hdr, hdr_len);
+    free (hdr);
 
-    // send the pixels
+    // send the RGB565 pixels
     resetWatchdog();
     tft.graphicsMode();
     tft.setXY(0,0);
@@ -546,25 +509,19 @@ static bool getWiFiCaptureBMP(WiFiClient &client, char *unused_line, size_t line
         tft.readData();
         first_pixel = false;
     }
-    uint16_t bufl = 0;
-    for (uint32_t i = 0; i < npix; i++) {
-        if ((i % tft.width()) == 0)
-            resetWatchdog();
+    for (int y = 0; y < BUILD_H; y++) {                 // increment by pixel
 
-        // swap bytes
-        buf[bufl+1] = tft.readData();
-        buf[bufl+0] = tft.readData();
-        bufl += 2;
-
-        if (bufl == sizeof(buf) || i == npix-1) {
-            client.write ((uint8_t*)buf, bufl);
-            bufl = 0;
-            resetWatchdog();
+        // fill and send each row
+        char row[BUILD_W*bpp];                          // 2-byte pixels
+        for (int x = 0; x < BUILD_W*2; x += bpp) {      // increment by byte
+            // read 2-byte pixels swap bytes
+            row[x+1] = tft.readData();
+            row[x+0] = tft.readData();
         }
+        client.write ((uint8_t*)row, BUILD_W*bpp);
     }
-    // Serial.println("pixels sent");
 
-    // never fails
+    // never fails :-)
     return (true);
 }
 
@@ -719,7 +676,8 @@ static bool getWiFiDEDXInfo_helper (WiFiClient &client, char line[], size_t line
     // get weather
     StackMalloc wxi_mem(sizeof(WXInfo));
     WXInfo *wip = (WXInfo *) wxi_mem.getMem();
-    if (getCurrentWX (ll, want_de, wip, buf)) {
+    Message ynot;
+    if (getCurrentWX (ll, want_de, wip, ynot)) {
         float x;
 
         x = showTempC() ? wip->temperature_c : CEN2FAH(wip->temperature_c);
@@ -754,7 +712,7 @@ static bool getWiFiDEDXInfo_helper (WiFiClient &client, char line[], size_t line
     } else {
         client.print(prefix);
         client.print("WxErr      ");
-        client.println(buf);
+        client.println(ynot.get());
     }
 
     // ok
@@ -893,24 +851,115 @@ static bool getWiFiContests (WiFiClient &client, char *unused_line, size_t line_
     (void)(unused_line);
     (void)(line_len);
 
-    const char *credp;
-    const ContestEntry *cep;
-    int n_con = getContests (&credp, &cep);
+    // fetch
+    char **titles, **dates;
+    int n_con = getContests (titles, dates);
 
     // start reply
     startPlainText (client);
 
     if (n_con > 0) {
-        client.print ("# ");
-        client.println (credp);
+
+        // print and free
         for (int i = 0; i < n_con; i++) {
-            const ContestEntry &ce = cep[i];
-            client.println (ce.title);
-            client.println (ce.date_str);
-            client.println (ce.url);
+            char str[1000];
+            snprintf (str, sizeof(str), "%-40s %s\n", titles[i], dates[i]);
+            client.print (str);
+            free (titles[i]);
+            free (dates[i]);
         }
+
+        free (titles);
+        free (dates);
+
     } else {
-        client.print ("no contests until pane opened\n");
+        client.print ("no contests until pane is opened\n");
+    }
+
+    // done
+    return (true);
+
+}
+
+/* get a user GPIO pin
+ */
+static bool getWiFiGPIO (WiFiClient &client, char line[], size_t line_len)
+{
+    // define all possible args
+    WebArgs wa;
+    wa.nargs = 0;
+    wa.name[wa.nargs++] = "pin";
+    wa.name[wa.nargs++] = "latched";    // optional, false by default
+
+    // parse
+    if (!parseWebCommand (wa, line, line_len))
+        return (false);
+
+    // get pin
+    int pin = 0;
+    if (wa.found[0])
+        pin = atoi (wa.value[0]);
+    else {
+        snprintf (line, line_len, "MCP pin is required");
+        return (false);
+    }
+
+    // get whether latched, default false
+    bool latched = false;
+    if (wa.found[1]) {
+        if (strcasecmp (wa.value[1], "true") == 0)
+            latched = true;
+        else if (strcasecmp (wa.value[1], "false") != 0) {
+            snprintf (line, line_len, "latched true or false");
+            return (false);
+        }
+    }
+
+    // get state
+    Message ynot;
+    bool state;
+    if (!getUserGPIO (pin, latched, state, ynot)) {
+        snprintf (line, line_len, "%s", ynot.get());
+        return (false);
+    }
+
+    // reply with state
+    startPlainText (client);
+    client.println (state ? 1 : 0);
+    return (true);
+}
+
+
+/* remote report current known set of DXpeditions
+ */
+static bool getWiFiDXPeds (WiFiClient &client, char *unused_line, size_t line_len)
+{
+    (void)(unused_line);
+    (void)(line_len);
+
+    // fetch
+    char **titles, **dates;
+    int n_dxp = getDXPeds (titles, dates);
+
+    // start reply
+    startPlainText (client);
+
+    if (n_dxp > 0) {
+
+        // print and free
+        for (int i = 0; i < n_dxp; i++) {
+            char str[1000];
+            snprintf (str, sizeof(str), "%-40s %s\n", titles[i], dates[i]);
+            client.print (str);
+            free (titles[i]);
+            free (dates[i]);
+        }
+
+        free (titles);
+        free (dates);
+
+    } else {
+        client.print ("no expeditions until pane is opened\n");
     }
 
     // done
@@ -1510,6 +1559,11 @@ static bool getWiFiSpaceWx (WiFiClient &client, char *unused_line, size_t line_l
         client.print (buf);
     }
 
+    if (space_wx[SPCWX_DST].value_ok) {
+        snprintf (buf, sizeof(buf), "DST       %8.0f\n", space_wx[SPCWX_DST].value);
+        client.print (buf);
+    }
+
 
     // show path reliability for the current hour
     if (bc_matrix.ok) {
@@ -1605,21 +1659,21 @@ static bool getWiFiSys (WiFiClient &client, char *unused_line, size_t line_len)
 
     // show file system info
     int n_info;
-    long long fs_size, fs_used;
+    DSZ_t fs_size, fs_used;
     char *fs_name;
     FS_Info *fip0 = getConfigDirInfo (&n_info, &fs_name, &fs_size, &fs_used);
     if (fip0) {
         client.print (fs_name);
-        if (fs_size > 1000000000L) {
-            snprintf (buf, sizeof(buf), " %lld / %lld MiB %.2f%%\n",
-                            fs_used/1048576LL, fs_size/1048576LL, 100.0F*fs_used/fs_size);
+        if (fs_size > 1000000000UL) {
+            snprintf (buf, sizeof(buf), " %llu / %lld MiB %.2f%%\n",
+                            fs_used/1048576ULL, fs_size/1048576ULL, 100.0F*fs_used/fs_size);
         } else
-            snprintf (buf, sizeof(buf), " %lld / %lld B %.2f%%\n",
+            snprintf (buf, sizeof(buf), " %llu / %llu B %.2f%%\n",
                             fs_used, fs_size, 100.0F*fs_used/fs_size);
         client.print (buf);
         for (int i = 0; i < n_info; i++) {
             FS_Info *fip = &fip0[i];
-            snprintf (buf, sizeof(buf), "  %s %8ld %s\n", fip->date, fip->len, fip->name);
+            snprintf (buf, sizeof(buf), "  %s %8llu %s\n", fip->date, fip->len, fip->name);
             client.print (buf);
         }
         free (fs_name);
@@ -1873,14 +1927,14 @@ static bool setWiFiDemo (WiFiClient &client, char line[], size_t line_len)
     if (wa.found[0] && wa.value[0] == NULL) {
         // on
         setDemoMode(true);
-        drawScreenLock();
+        drawDemoRunner();
         strcpy (buf, "Demo mode on\n");
         Serial.print (buf);
 
     } else if (wa.found[1] && wa.value[1] == NULL) {
         // off
         setDemoMode(false);
-        drawScreenLock();
+        drawDemoRunner();
         strcpy (buf, "Demo mode off\n");
         Serial.print (buf);
 
@@ -1895,7 +1949,7 @@ static bool setWiFiDemo (WiFiClient &client, char line[], size_t line_len)
         // turn on if not already
         if (!getDemoMode()) {
             setDemoMode(true);
-            drawScreenLock();
+            drawDemoRunner();
         }
 
         // run it
@@ -1916,6 +1970,42 @@ static bool setWiFiDemo (WiFiClient &client, char line[], size_t line_len)
     // ack
     startPlainText (client);
     client.print (buf);
+
+    // good
+    return (true);
+}
+
+/* inject a spot into the dxcluster stream
+ */
+static bool setWiFiSpot (WiFiClient &client, char line[], size_t line_len)
+{
+    // define all possible args
+    WebArgs wa;
+    wa.nargs = 0;
+    wa.name[wa.nargs++] = "tx_call";
+    wa.name[wa.nargs++] = "rx_call";
+    wa.name[wa.nargs++] = "kHz";
+
+    // parse
+    if (!parseWebCommand (wa, line, line_len))
+        return (false);
+
+    // all required
+    if (!wa.found[0] || !wa.found[1] || !wa.found[2]) {
+        snprintf (line, line_len, "%s", "tx_call=x&rx_call=x&kHz=x");
+        return (false);
+    }
+
+    // inject
+    Message ynot;
+    if (!injectDXClusterSpot (wa.value[0], wa.value[1], wa.value[2], ynot)) {
+        quietStrncpy (line, ynot.get(), line_len);
+        return (false);
+    }
+
+    // ack
+    startPlainText (client);
+    client.print ("ok\n");
 
     // good
     return (true);
@@ -2014,8 +2104,11 @@ static bool setWiFiCluster (WiFiClient &client, char line[], size_t line_len)
     char *port = (char*) wa.value[1];   // setDXCluster will trim
 
     // try to save
-    if (!setDXCluster (host, port, line))
+    Message ynot;
+    if (!setDXCluster (host, port, ynot)) {
+        quietStrncpy (line, ynot.get(), line_len);
         return (false);
+    }
 
     // close, it will reopen if active
     closeDXCluster();
@@ -2214,7 +2307,7 @@ static bool setWiFiOnceAlarm (WiFiClient &client, char line[], size_t line_len)
     }
 
     // engage
-    if (!setOneTimeAlarmState (as, utc, str)) {
+    if (!setOneTimeAlarmState (as, utc, str, NULL)) {
         strcpy (line, "time garbled or too old");
         return (false);
     }
@@ -2345,13 +2438,13 @@ static bool setWiFiRotator (WiFiClient &client, char line[], size_t line_len)
         return (false);
 
     // ok or say why not
-    char ynot[100];
+    Message ynot;
     if (commandRotator (wa.value[0], wa.value[1], wa.value[2], ynot)) {
         startPlainText (client);
         client.print ("ok\n");
         return (true);
     } else {
-        snprintf (line, line_len, "%s", ynot);
+        quietStrncpy (line, ynot.get(), line_len);
         return (false);
     }
 }
@@ -2953,39 +3046,135 @@ static bool setWiFiADIF (WiFiClient &client, char line[], size_t line_len)
     }
 }
 
-/* load a BMP file via POST or turn off.
+/* load a BMP file via POST else turn off.
  */
 static bool setWiFiloadBMP (WiFiClient &client, char line[], size_t line_len)
 {
+    // handy wa indices
+    enum {
+        LBMP_PANE,
+        LBMP_FIT,
+        LBMP_OFF,
+        LBMP_N
+    };
+
     // define all possible args
     WebArgs wa;
-    wa.nargs = 0;
-    wa.name[wa.nargs++] = "none";
-    wa.name[wa.nargs++] = "pane";
+    wa.name[LBMP_PANE] = "pane";
+    wa.name[LBMP_FIT] = "fit";
+    wa.name[LBMP_OFF] = "off";
+    wa.nargs = LBMP_N;
 
     // parse
     if (!parseWebCommand (wa, line, line_len))
         return (false);
 
-    // pane arg is required
-    int pane = 0;
-    if (!wa.found[1] || !wa.value[1] || (pane = atoi(wa.value[1])) < PANE_1 || pane >= PANE_N) {
-        snprintf (line, line_len, "pane %d..%d is required", PANE_1, PANE_N-1);
+    // pane arg is always required
+    if (!wa.found[LBMP_PANE] || !wa.value[LBMP_PANE]) {
+        snprintf (line, line_len, "pane %d..%d or map is required", PANE_1, PANE_N-1);
+        return(false);
+    }
+    const char *pane_arg = wa.value[LBMP_PANE];
+
+    // crack fit if given
+    ImageRefit fit = FIT_RESIZE;         // not a default, just required lint
+    bool found_fit = false;
+    if (wa.found[LBMP_FIT] && wa.value[LBMP_FIT]) {
+        if (strcasecmp (wa.value[LBMP_FIT], "resize") == 0) {
+            fit = FIT_RESIZE;
+            found_fit = true;
+        } else if (strcasecmp (wa.value[LBMP_FIT], "crop") == 0) {
+            fit = FIT_CROP;
+            found_fit = true;
+        } else if (strcasecmp (wa.value[LBMP_FIT], "fill") == 0) {
+            fit = FIT_FILL;
+            found_fit = true;
+        }
+    }
+    // fit is required unless off
+    if (found_fit && wa.found[LBMP_OFF]) {
+        strcpy (line, garbcmd);
+        return (false);
+    }
+    if (!wa.found[LBMP_OFF] && !found_fit) {
+        snprintf (line, line_len, "fit=[resize,crop,fill]");
         return(false);
     }
 
-    // show file else restore
-    if (wa.found[0]) {
+    // "map" or pane number
+    if (strcmp (pane_arg, "map") == 0) {
 
-        // "none" means restore pane content
-        scheduleNewPlot(plot_ch[pane]);
+        if (wa.found[LBMP_OFF]) {
+
+            // remove user map
+
+            // fit makes no sense
+            if (wa.found[LBMP_FIT]) {
+                strcpy (line, garbcmd);
+                return (false);
+            }
+
+            // remove supporing files
+            rmWebMapImages ();
+
+            // insure not being displayed
+            if (IS_CMROT(CM_USER)) {
+                Serial.printf ("removing CM_USER from rotset\n");
+                RM_CMROT (CM_USER);
+                insureCoreMap();
+                saveCoreMaps();
+                logMapRotSet();
+                scheduleNewCoreMap (core_map);
+            }
+
+
+        } else {
+
+            // install user map
+
+            // content length is required
+            if (content_length == 0) {
+                quietStrncpy (line, "missing header Content-Length", line_len);
+                return (false);
+            }
+
+            // POST content immediately follows header
+            Message ynot;
+            if (!installWebMapImages (client, content_length, fit, ynot)) {
+                quietStrncpy (line, ynot.get(), line_len);
+                return (false);
+            }
+
+            // engage
+            scheduleNewCoreMap (CM_USER);
+        }
 
     } else {
 
-        // POST content immediately follows header
-        GenReader gr (client);
-        if (!install24BMP (gr, plot_b[pane], line, line_len))
-            return (false);             // error already in line[]
+        // show image in specified pane
+
+        int pane = atoi(pane_arg);
+        if (pane < PANE_1 || pane >= PANE_N) {
+            snprintf (line, line_len, "pane %d..%d or map", PANE_1, PANE_N-1);
+            return(false);
+        }
+
+        // show file else restore
+        if (wa.found[LBMP_OFF]) {
+
+            // "off" means restore pane content
+            scheduleNewPlot(plot_ch[pane]);
+
+        } else {
+
+            // POST content immediately follows header
+            GenReader gr (client);
+            Message ynot;
+            if (!installBMPBox (gr, plot_b[pane], fit, ynot)) {
+                quietStrncpy (line, ynot.get(), line_len);
+                return (false);
+            }
+        }
     }
 
 
@@ -3535,6 +3724,78 @@ static bool setWiFiTouch (WiFiClient &client, char line[], size_t line_len)
     return (true);
 }
 
+/* set a user GPIO pin
+ *   pin=MCP&level=[hi,lo]&blink=hz
+ */
+static bool setWiFiGPIO (WiFiClient &client, char line[], size_t line_len)
+{
+    enum {
+        SETG_PIN,
+        SETG_LEVEL,
+        SETG_BLINK
+    };
+
+    WebArgs wa;
+    wa.nargs = 0;
+    wa.name[wa.nargs++] = "pin";
+    wa.name[wa.nargs++] = "level";
+    wa.name[wa.nargs++] = "blink";
+
+    // parse
+    if (!parseWebCommand (wa, line, line_len))
+        return (false);
+
+    // get pin
+    int pin = 0;
+    if (wa.found[SETG_PIN])
+        pin = atoi (wa.value[SETG_PIN]);
+    else {
+        snprintf (line, line_len, "MCP pin is required");
+        return (false);
+    }
+
+    // exactly one of level or blink is required
+    if (wa.found[SETG_LEVEL] == wa.found[SETG_BLINK]) {
+        snprintf (line, line_len, "set one of level or blink");
+        return (false);
+    }
+
+    Message ynot;
+
+    // check level
+    if (wa.found[SETG_LEVEL]) {
+        if (strcasecmp (wa.value[SETG_LEVEL], "hi") == 0 || strcmp (wa.value[SETG_LEVEL], "1") == 0) {
+            if (!setUserGPIO (pin, BLINKER_ON, ynot)) {
+                snprintf (line, line_len, "%s", ynot.get());
+                return (false);
+            }
+        } else if (strcasecmp (wa.value[SETG_LEVEL], "lo") == 0 || strcmp (wa.value[SETG_LEVEL], "0") == 0) {
+            if (!setUserGPIO (pin, BLINKER_OFF, ynot)) {
+                snprintf (line, line_len, "%s", ynot.get());
+                return (false);
+            }
+        } else {
+            snprintf (line, line_len, "level must be hi or lo");
+            return (false);
+        }
+    }
+
+    // check blink
+    if (wa.found[SETG_BLINK]) {
+        int hz = atoi (wa.value[SETG_BLINK]);
+        if (!setUserGPIO (pin, hz, ynot)) {
+            snprintf (line, line_len, "%s", ynot.get());
+            return (false);
+        }
+    }
+
+
+    // ack
+    startPlainText (client);
+    client.print("ok\n");
+    return (true);
+}
+
 /* set the VOACAP DE-DX map options
  * return whether all ok.
  */
@@ -3714,7 +3975,7 @@ static bool doWiFiReboot (WiFiClient &client, char *unused_line, size_t line_len
     wdDelay(1000);
 
     Serial.println ("restarting...");
-    doReboot(false);
+    doReboot(false, false);
 
     // never returns but compiler doesn't know that
     return (true);
@@ -3740,6 +4001,24 @@ static bool doWiFiUpdate (WiFiClient &client, char *unused_line, size_t line_len
         client.println ("update failed");
     } else
         client.println ("You're up to date!");    // match tapping version
+
+    return (true);
+}
+
+/* post diagnostics file
+ */
+static bool doWiFiPostDiags (WiFiClient &client, char *unused_line, size_t line_len)
+{
+    (void)(unused_line);
+    (void)(line_len);
+
+    Serial.printf ("webserver posting diagnostics:\n");
+
+    startPlainText(client);
+    if (postDiags())
+        client.println ("ok");
+    else
+        client.println ("fail");
 
     return (true);
 }
@@ -3785,14 +4064,20 @@ static bool setWiFiScreenLock (WiFiClient &client, char line[], size_t line_len)
  */
 static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
 {
+    // handy names -- N.B. keep in sync!
+    enum {
+        _LS_SPOT, _LS_WHAT, _LS_DATA, _LS_BANDS, _LS_AGE, _LS_SHOW, _LS_PATH
+    };
+
     WebArgs wa;
     wa.nargs = 0;
-    wa.name[wa.nargs++] = "spot";                       // 0
-    wa.name[wa.nargs++] = "what";                       // 1
-    wa.name[wa.nargs++] = "data";                       // 2
-    wa.name[wa.nargs++] = "bands";                      // 3
-    wa.name[wa.nargs++] = "age";                        // 4
-    wa.name[wa.nargs++] = "show";                       // 5
+    wa.name[wa.nargs++] = "spot";
+    wa.name[wa.nargs++] = "what";
+    wa.name[wa.nargs++] = "data";
+    wa.name[wa.nargs++] = "bands";
+    wa.name[wa.nargs++] = "age";
+    wa.name[wa.nargs++] = "show";
+    wa.name[wa.nargs++] = "path";
 
     const char *usage =
         "spot=of|by&what=call|grid&show=maxdist|counts&data=psk|wspr|rbn&age=mins&bands=all|160,...";
@@ -3806,8 +4091,8 @@ static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
     // since components are optional we start with the current mask and modify
     uint8_t new_mask = psk_mask;
 
-    if (wa.found[0]) {
-        const char *spot = wa.value[0];
+    if (wa.found[_LS_SPOT]) {
+        const char *spot = wa.value[_LS_SPOT];
         if (strcmp (spot, "of") == 0)
             new_mask |= PSKMB_OFDE;
         else if (strcmp (spot, "by") == 0)
@@ -3818,8 +4103,8 @@ static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
         }
     }
 
-    if (wa.found[1]) {
-        const char *what = wa.value[1];
+    if (wa.found[_LS_WHAT]) {
+        const char *what = wa.value[_LS_WHAT];
         if (strcmp (what, "call") == 0)
             new_mask |= PSKMB_CALL;
         else if (strcmp (what, "grid") == 0)
@@ -3830,8 +4115,8 @@ static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
         }
     }
 
-    if (wa.found[2]) {
-        const char *data = wa.value[2];
+    if (wa.found[_LS_DATA]) {
+        const char *data = wa.value[_LS_DATA];
         new_mask &= ~PSKMB_SRCMASK;
         if (strcmp (data, "psk") == 0)
             new_mask |= PSKMB_PSK;
@@ -3853,11 +4138,11 @@ static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
 
     // new set of bands, if set
     uint32_t new_bands = 0;
-    if (wa.found[3]) {
+    if (wa.found[_LS_BANDS]) {
         // don't clobber value
-        StackMalloc bands_mem(wa.value[3]);
+        StackMalloc bands_mem(wa.value[_LS_BANDS]);
         char *bands = (char *) bands_mem.getMem();
-        strcpy (bands, wa.value[3]);
+        strcpy (bands, wa.value[_LS_BANDS]);
         if (strcmp (bands, "all") == 0) {
             new_bands = (1 << HAMBAND_N) - 1;
         } else {
@@ -3889,8 +4174,8 @@ static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
 
     // new age, if set
     uint16_t new_age = psk_maxage_mins;
-    if (wa.found[4]) {
-        int age = atoi (wa.value[4]);
+    if (wa.found[_LS_AGE]) {
+        int age = atoi (wa.value[_LS_AGE]);
         if (maxPSKageOk(age))
             new_age = age;
         else {
@@ -3901,10 +4186,10 @@ static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
 
     // change show, if set
     uint8_t new_dist = psk_showdist;
-    if (wa.found[5]) {
-        if (strcmp (wa.value[5], "maxdist") == 0)
+    if (wa.found[_LS_SHOW]) {
+        if (strcmp (wa.value[_LS_SHOW], "maxdist") == 0)
             new_dist = 1;
-        else if (strcmp (wa.value[5], "counts") == 0)
+        else if (strcmp (wa.value[_LS_SHOW], "counts") == 0)
             new_dist = 0;
         else {
             strcpy (line, "show: maxdist or counts");
@@ -3912,9 +4197,22 @@ static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
         }
     }
 
+    // change path, if set
+    uint8_t new_path = psk_showpath;
+    if (wa.found[_LS_PATH]) {
+        if (strcmp (wa.value[_LS_PATH], "on") == 0)
+            new_dist = 1;
+        else if (strcmp (wa.value[_LS_PATH], "off") == 0)
+            new_dist = 0;
+        else {
+            strcpy (line, "path: on or off");
+            return (false);
+        }
+    }
+
     // skip if no changes
     if (psk_mask == new_mask && psk_bands == new_bands && psk_maxage_mins == new_age
-                        && psk_showdist == new_dist) {
+                        && psk_showdist == new_dist && psk_showpath == new_path) {
         strncpy (line, usage, line_len);
         return (false);
     }
@@ -3924,6 +4222,7 @@ static bool setWiFiLiveSpots (WiFiClient &client, char line[], size_t line_len)
     psk_bands = new_bands;
     psk_maxage_mins = new_age;
     psk_showdist = new_dist;
+    psk_showpath = new_path;
     savePSKState();
     scheduleNewPlot(PLOT_CH_PSK);
 
@@ -4013,7 +4312,9 @@ static const CmdTble command_table[] = {
     { "get_contests.txt ",  getWiFiContests,       "get current list of contests" },
     { "get_de.txt ",        getWiFiDEInfo,         "get DE info" },
     { "get_dx.txt ",        getWiFiDXInfo,         "get DX info" },
+    { "get_dxpeds.txt ",    getWiFiDXPeds,         "get current list of DXpeditions" },
     { "get_dxspots.txt ",   getWiFiDXSpots,        "get DX spots" },
+    { "get_gpio?",          getWiFiGPIO,           "pin=MCP&latched=[true,false]" }, // params!
     { "get_livespots.txt ", getWiFiLiveSpots,      "get live spots list" },
     { "get_livestats.txt ", getWiFiLiveStats,      "get live spots statistics" },
     { "get_ontheair.txt ",  getWiFiOnTheAir,       "get POTA/SOTA activators" },
@@ -4027,14 +4328,14 @@ static const CmdTble command_table[] = {
     { "set_adif?",          setWiFiADIF,           "pane=[0123] (POST)" },
     { "set_alarm?",         setWiFiAlarm,          "state=off|armed&time=HR:MN&utc=yes|no" },
     { "set_auxtime?",       setWiFiAuxTime,        "format=[one_from_menu]" },
-    { "set_bmp?",           setWiFiloadBMP,        "pane=[123][&none] (POST)" },
+    { "set_bmp?",           setWiFiloadBMP,        "pane=[1,2,3,map]&fit=[resize,crop,fill][&off] (POST)" },
     { "set_cluster?",       setWiFiCluster,        "host=xxx&port=yyy" },
     { "set_debug?",         setWiFiDebug,          "name=xxx&level=n" },
     { "set_defmt?",         setWiFiDEformat,       "fmt=[one_from_menu]&atin=RSAtAt|RSInAgo" },
     { "set_displayOnOff?",  setWiFiDisplayOnOff,   "on|off" },
     { "set_displayTimes?",  setWiFiDisplayTimes,   "on=HR:MN&off=HR:MN&day=[Sun..Sat]&idle=mins" },
+    { "set_gpio?",          setWiFiGPIO,           "pin=MCP&level=[hi,lo]&blink=hz" },
     { "set_livespots?",     setWiFiLiveSpots,      "(see error message)" },
-    { "set_screenlock?",    setWiFiScreenLock,     "lock=on|off" },
     { "set_mapcenter?",     setWiFiMapCenter,      "lng=X" },
     { "set_mapcolor?",      setWiFiMapColor,       "setup=name&color=R,G,B" },
     { "set_mapview?",       setWiFiMapView,        "Style=S&Grid=G&Projection=P&RSS=on|off&Night=on|off" },
@@ -4047,6 +4348,7 @@ static const CmdTble command_table[] = {
     { "set_rss?",           setWiFiRSS,            "reset|add=X|network|interval=secs|on|off|file (POST)" },
     { "set_satname?",       setWiFiSatName,        "abc|none" },
     { "set_sattle?",        setWiFiSatTLE,         "name=abc&t1=line1&t2=line2" },
+    { "set_screenlock?",    setWiFiScreenLock,     "lock=on|off" },
     { "set_senscorr?",      setWiFiSensorCorr,     "sensor=76|77&dTemp=X&dPres=Y" },
     { "set_stopwatch?",     setWiFiStopwatch,      "reset|run|stop|lap|countdown=mins" },
     { "set_time?",          setWiFiTime,           "change=delta_seconds" },
@@ -4057,15 +4359,17 @@ static const CmdTble command_table[] = {
     { "set_touch?",         setWiFiTouch,          "x=X&y=Y" },
     { "set_voacap?",        setWiFiVOACAP,         "band=X&power=W&tz=DE|UTC&mode=X&map=X&TOA=X" },
     { "exit ",              doWiFiExit,            "exit HamClock" },
+    { "postDiags ",         doWiFiPostDiags,       "post diagnostic logs and configuration settings" },
     { "restart ",           doWiFiReboot,          "restart HamClock" },
     { "updateVersion ",     doWiFiUpdate,          "update to latest version"},
 
     // the following entries are never shown with --help -- update N_UNDOC_CMD if change
     { "set_demo?",          setWiFiDemo,           "on|off|n=N" },
+    { "set_spot?",          setWiFiSpot,           "tx_call=x&rx_call=x&kHz=x" },
 };
 
 #define N_CMDTABLE      NARRAY(command_table)           // real n entries in command table
-#define N_UNDOC_CMD      1                              // n undocumented commands at end of table
+#define N_UNDOC_CMD     2                               // n undocumented commands at end of table
 
 /* return whether the given command is allowed in read-only web service
  */
@@ -4078,6 +4382,7 @@ static bool roCommandOk (const char *cmd)
                     || strncmp (cmd, "set_touch", 9) == 0
                     || strncmp (cmd, "set_screenlock", 14) == 0
                     || strncmp (cmd, "restart", 7) == 0
+                    || strncmp (cmd, "postDiags", 9) == 0
                     || strncmp (cmd, "exit", 4) == 0);
 }
 
@@ -4134,6 +4439,13 @@ static bool isPOST (const char *line)
             || strncmp (line, "POST /set_bmp?", 14) == 0);
 }
 
+/* return whether the given line is a valid GET command
+ */
+static bool isGET (const char *line)
+{
+    return (strncmp (line, "GET /", 5) == 0);
+}
+
 /* service remote restful connection.
  * if ro, only accept the get commands and a few more as listed in roCommandOk().
  * N.B. caller must close client, we don't.
@@ -4150,9 +4462,9 @@ static void serveRemote(WiFiClient &client, bool ro)
     }
 
     // first line must be the GET except a few can be POST
-    if (strncmp (line, "GET /", 5) && !isPOST (line)) {
+    if (!isGET(line) && !isPOST(line)) {
+        sendHTTPError (client, "Method must be GET or selected POST:\n");
         Serial.println (line);
-        sendHTTPError (client, "Method must be GET or POST\n");
         return;
     }
     // Serial.printf ("web: %s\n", line);
@@ -4232,12 +4544,16 @@ static void serveRemote(WiFiClient &client, bool ro)
 void checkWebServer(bool ro)
 {
     if (restful_server) {
-        WiFiClient client = restful_server->available();
-        if (client) {
-            bypass_pw = true;
-            serveRemote(client, ro);
-            bypass_pw = false;
-            client.stop();
+        // not crazy fast
+        static uint32_t ws_ms;
+        if (timesUp (&ws_ms, 250)) {
+            WiFiClient client = restful_server->available();
+            if (client) {
+                bypass_pw = true;
+                serveRemote(client, ro);
+                bypass_pw = false;
+                client.stop();
+            }
         }
     }
 }
@@ -4474,20 +4790,20 @@ static bool runDemoChoice (DemoChoice choice, bool &slow, char msg[], size_t msg
         {
             // walk a small collection of cities
             static LatLong demo_ll[] = {
-                {0, 0, -26.2,  28.0},           // Johannesburg, South Africa
-                {0, 0, -22.9, -43.2},           // Rio de Janeiro, Brazi
-                {0, 0,  35.7, 139.7},           // Tokyo, Japan 
-                {0, 0, -33.9, 151.2},           // Sydney, Australia
-                {0, 0,  40.7, -74.0},           // New York City
-                {0, 0,  51.5, - 0.2},           // London
+                LatLong (-26.2,  28.0),       // Johannesburg, South Africa
+                LatLong (-22.9, -43.2),       // Rio de Janeiro, Brazi
+                LatLong ( 35.7, 139.7),       // Tokyo, Japan 
+                LatLong (-33.9, 151.2),       // Sydney, Australia
+                LatLong ( 40.7, -74.0),       // New York City
+                LatLong ( 51.5,  -0.2),       // London
             };
             static int demo_ll_i;
             LatLong &dll = demo_ll[demo_ll_i];
             newDX (dll, NULL, NULL);
             if (++demo_ll_i == NARRAY(demo_ll))
                 demo_ll_i = 0;
-            demoMsg (ok, choice, msg, msg_len, "NewDX %g %g", dll.lat_d, dll.lng_d);
             ok = true;
+            demoMsg (ok, choice, msg, msg_len, "NewDX %g %g", dll.lat_d, dll.lng_d);
         }
         break;
 
@@ -4524,13 +4840,16 @@ static bool runDemoChoice (DemoChoice choice, bool &slow, char msg[], size_t msg
     case DEMO_MAPSTYLE:
         {
             char s[NV_COREMAPSTYLE_LEN];
-            core_map = (CoreMaps)(random(CM_N));                                // random style
-            if (CM_PMACTIVE())
-                cm_info[core_map].band = (PropMapBand)random(PROPBAND_N);       // random prop band
-            demoMsg (ok, choice, msg, msg_len, "Map %s", getCoreMapStyle (core_map, s));
-            scheduleNewCoreMap (core_map);
-            slow = true;
+            CoreMaps cm = (CoreMaps)(random(CM_N));                             // random style
             ok = true;
+            if (cm == CM_PMTOA || cm == CM_PMREL)
+                cm_info[cm].band = (PropMapBand)random(PROPBAND_N);             // random prop band
+            else if (cm == CM_USER && !allWebMapImagesOk())
+                ok = false;
+            if (ok)
+                scheduleNewCoreMap (cm);
+            demoMsg (ok, choice, msg, msg_len, "Map %s", getCoreMapStyle (cm, s));
+            slow = true;
         }
         break;
 
@@ -4598,7 +4917,7 @@ static bool runDemoChoice (DemoChoice choice, bool &slow, char msg[], size_t msg
             } else {
                 // assign new sat by cycling through list
                 static const char *sats[] = {
-                    "ISS", "SO-50", "NOAA 19", "FOX-1B"
+                    "ISS", "SO-50", "FOX-1B"
                 };
                 static int next_sat;
                 next_sat = (next_sat + 1) % NARRAY(sats);
@@ -4610,12 +4929,7 @@ static bool runDemoChoice (DemoChoice choice, bool &slow, char msg[], size_t msg
         break;
 
     case DEMO_EME:
-        ok = findPaneChoiceNow(PLOT_CH_MOON) != PANE_NONE;
-        if (ok) {
-            drawEMETool();
-            initEarthMap();
-            slow = true;                // allow for time spent in EME tool
-        }
+        ok = false;             // no longer resumes by itself
         demoMsg (ok, choice, msg, msg_len, "EME");
         break;
 

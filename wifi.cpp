@@ -38,13 +38,15 @@ float bc_toa;                                   // VOACAP take off angle
 uint8_t bc_utc_tl;                              // label band conditions timeline in utc else DE local
 
 uint8_t bc_modevalue;                           // VOACAP sensitivity value
+// N.B. these must match the tables in fetchBandConditions.pl etc
 const BCModeSetting bc_modes[N_BCMODES] {
-    {"CW",  19},
-    {"SSB", 38},
-    {"AM",  49},
-    {"WSPR", 3},
-    {"FT8", 13},
-    {"FT4", 17}
+    {"CW",   19},
+    {"RTTY", 22},
+    {"SSB",  38},
+    {"AM",   49},
+    {"WSPR",  3},
+    {"FT8",  13},
+    {"FT4",  17}
 };
 uint8_t findBCModeValue (const char *name)      // find value give name, else 0
 {
@@ -221,7 +223,7 @@ static void geolocateIP (const char *ip)
     char credline[80];
     int nlines = 0;
 
-    if (wifiOk() && iploc_client.connect(backend_host, backend_port)) {
+    if (iploc_client.connect(backend_host, backend_port)) {
 
         // create proper query
         strcpy (llline, locip_page);
@@ -266,7 +268,7 @@ out:
 
         de_ll.lat_d = lat;
         de_ll.lng_d = lng;
-        normalizeLL (de_ll);
+        de_ll.normalize();
         NVWriteFloat (NV_DE_LAT, de_ll.lat_d);
         NVWriteFloat (NV_DE_LNG, de_ll.lng_d);
         setNVMaidenhead (NV_DE_GRID, de_ll);
@@ -397,8 +399,9 @@ static void initWiFi (bool verbose)
         tftMsg (verbose, 0, "DNS: %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
 
         int rssi;
-        if (readWiFiRSSI(rssi)) {
-            tftMsg (verbose, 0, "Signal strength: %d dBm", rssi);
+        bool is_dbm;
+        if (readWiFiRSSI(rssi,is_dbm)) {
+            tftMsg (verbose, 0, "Signal strength: %d %s", rssi, is_dbm ? "dBm" : "%");
             tftMsg (verbose, 0, "Channel: %d", WiFi.channel());
         }
 
@@ -411,6 +414,10 @@ static void initWiFi (bool verbose)
  */
 void initSys()
 {
+    // "Skip" tooltip text
+    static const char skip_ttt[] = "click to proceed immediately to HamClock";
+
+
     // insure core_map is defined -- N.B. before initWiFi calls sendUserAgent()
     initCoreMaps();
 
@@ -434,7 +441,7 @@ void initSys()
 
             // good -- set de_ll
             de_ll = ll;
-            normalizeLL (de_ll);
+            de_ll.normalize();
             NVWriteFloat (NV_DE_LAT, de_ll.lat_d);
             NVWriteFloat (NV_DE_LNG, de_ll.lng_d);
             setNVMaidenhead(NV_DE_GRID, de_ll);
@@ -456,7 +463,7 @@ void initSys()
 
             // good -- set de_ll
             de_ll = ll;
-            normalizeLL (de_ll);
+            de_ll.normalize();
             NVWriteFloat (NV_DE_LAT, de_ll.lat_d);
             NVWriteFloat (NV_DE_LNG, de_ll.lng_d);
             setNVMaidenhead(NV_DE_GRID, de_ll);
@@ -527,12 +534,17 @@ void initSys()
                 }
 
                 // cancel scan if found at least one good and tapped or typed
+                TouchType tt = TT_NONE;
                 if (best_ntp && (skip_skip || tft.getChar(NULL,NULL)
-                                   || (readCalTouchWS(s) != TT_NONE && inBox (s, skip_b)))) {
-                    drawStringInBox ("Skip", skip_b, true, RA8875_WHITE);
-                    Serial.printf ("NTP search cancelled with %s\n", best_ntp->server);
-                    skipped_here = true;
-                    break;
+                                   || ((tt = readCalTouchWS(s)) != TT_NONE && inBox (s, skip_b)))) {
+                    if (tt == TT_TAP_BX)
+                        tooltip (s, skip_ttt);
+                    else {
+                        drawStringInBox ("Skip", skip_b, true, RA8875_WHITE);
+                        Serial.printf ("NTP search cancelled with %s\n", best_ntp->server);
+                        skipped_here = true;
+                        break;
+                    }
                 }
             }
             if (!skip_skip)
@@ -588,9 +600,14 @@ void initSys()
         drainTouch();
         for (uint8_t ds_left = TO_DS; !skip_skip && ds_left > 0; --ds_left) {
             SCoord s;
-            if (tft.getChar(NULL,NULL) || (readCalTouchWS(s) != TT_NONE && inBox(s, skip_b))) {
-                drawStringInBox ("Skip", skip_b, true, RA8875_WHITE);
-                break;
+            TouchType tt = TT_NONE;
+            if (tft.getChar(NULL,NULL) || ((tt = readCalTouchWS(s)) != TT_NONE && inBox(s, skip_b))) {
+                if (tt == TT_TAP_BX)
+                    tooltip (s, skip_ttt);
+                else {
+                    drawStringInBox ("Skip", skip_b, true, RA8875_WHITE);
+                    break;
+                }
             }
             if ((TO_DS - (millis() - t0)/100)/10 < s_left) {
                 // just printing every ds_left/10 is too slow due to overhead
@@ -765,7 +782,7 @@ static bool retrieveBandConditions (char *config)
 
     // start by cleaning cache.
     // N.B. make sure search string match name we use below
-    cleanCache ("bc-", BC_INTERVAL);
+    (void) cleanCache ("bc-", BC_INTERVAL);
 
     // build query
     time_t t = nowWO();
@@ -797,13 +814,7 @@ static bool retrieveBandConditions (char *config)
             goto out;
         }
         if (config) {
-            // sans nl
-            size_t c_len = strlen(buf);
-            if (c_len < 2) {
-                Serial.println ("BC: empty config line");
-                goto out;
-            }
-            buf[c_len] = '\0';
+            chompString (buf);
             strcpy (config, buf);
         }
 
@@ -1052,10 +1063,6 @@ time_t getNTPUTC (NTPServer *ntp)
     static const uint8_t timeReqA[] = { 0xE3, 0x00, 0x06, 0xEC };
     static const uint8_t timeReqB[] = { 0x31, 0x4E, 0x31, 0x34 };
 
-    // N.B. do not call wifiOk: now() -> us -> wifiOk -> initWiFi -> initWiFiRetry which forces all 
-    // if (!wifiOk())
-    //    return (0);
-
     // create udp endpoint
     WiFiUDP ntp_udp;
     if (!ntp_udp.begin(1000+random(50000))) {                   // any local port
@@ -1150,42 +1157,14 @@ time_t getNTPUTC (NTPServer *ntp)
     return (unix_s);
 }
 
-/* read next char from client.
+/* read next char from client, waiting a short while if necessary.
  * return whether another character was in fact available.
  */
 bool getTCPChar (WiFiClient &client, char *cp)
 {
-    // wait for char, avoid calling millis() if more data are already ready
-    if (!client.available()) {
-        uint32_t t0 = millis();
-        while (!client.available()) {
-            if (!client) {
-                Serial.print ("getTCPChar EOF\n");
-                return (false);
-            }
-            if (!client.connected()) {
-                Serial.print ("getTCPChar disconnect\n");
-                return (false);
-            }
-            if (timesUp(&t0,10000)) {
-                Serial.print ("getTCPChar timeout\n");
-                return (false);
-            }
-
-            // N.B. do not call wdDelay -- it calls checkWebServer() most of whose handlers
-            // call back here via getTCPLine()
-            delay(2);
-        }
-    }
-
-    // read, which offers yet another way to indicate failure
     int c = client.read();
-    if (c < 0) {
-        Serial.print ("bad getTCPChar read\n");
+    if (c == -1)
         return (false);
-    }
-
-    // got one
     *cp = (char)c;
     return (true);
 }
@@ -1377,6 +1356,11 @@ void sendUserAgent (WiFiClient &client)
         // panzoom
         bool pz = pan_zoom.zoom != MIN_ZOOM || pan_zoom.pan_x != 0 || pan_zoom.pan_y != 0;
 
+        // autoo upgrade
+        int aup_hr;
+        (void) autoUpgrade (aup_hr);
+
+
         snprintf (ua, sizeof(ua),
             "User-Agent: %s/%s (id %u up %lld) crc %d "
                 "LV7 %s %d %d %d %d %d %d %d %d %d %d %d %d %d %.2f %.2f %d %d %d %d "
@@ -1405,7 +1389,7 @@ void sendUserAgent (WiFiClient &client)
             1, // rankSpaceWx rm V4.07
             showNewDXDEWx(), getPaneRotationPeriod(), pw_file != NULL, n_roweb>0, pz,
             plotops[PANE_0], screenIsLocked(), showPIP(), (int)getGrayDisplay(), wl,
-            0, 0);
+            aup_hr, 0);
 
     } else {
         snprintf (ua, sizeof(ua), "User-Agent: %s/%s (id %u up %lld) crc %d\r\n",
@@ -1532,6 +1516,38 @@ static bool updateKp(const SBox &box)
 
     } else {
         plotMessage (box, KP_COLOR, "Kp connection failed");
+    }
+
+    // done
+    return (ok);
+}
+
+/* retrieve and plot latest and predicted DST indices, return whether io ok
+ */
+static bool updateDST(const SBox &box)
+{
+    DSTData dst;
+
+    bool ok = retrieveDST (dst);
+
+    updateClocks(false);
+
+    if (ok) {
+
+        if (!dst.data_ok) {
+            plotMessage (box, DST_COLOR, "DST data invalid");
+        } else {
+            // plot
+            plotXY (box, dst.age_hrs, dst.values, DST_NV, "Hours", "Dist Storm Time, nT", DST_COLOR, 0, 0,
+                                                                                space_wx[SPCWX_DST].value);
+        }
+
+        // update NCDXF box too either way
+        if (brb_mode == BRB_SHOW_SWSTATS)
+            drawNCDXFSpcWxStats(RA8875_BLACK);
+
+    } else {
+        plotMessage (box, DST_COLOR, "DST connection failed");
     }
 
     // done
@@ -2075,6 +2091,8 @@ void updateWiFi(void)
             if (pc == PLOT_CH_DXCLUSTER) fresh_redraw[PLOT_CH_DXCLUSTER] = true;
             if (pc == PLOT_CH_ADIF)      fresh_redraw[PLOT_CH_ADIF] = true;
             if (pc == PLOT_CH_ONTA)      fresh_redraw[PLOT_CH_ONTA] = true;
+            if (pc == PLOT_CH_CONTESTS)  fresh_redraw[PLOT_CH_CONTESTS] = true;
+            if (pc == PLOT_CH_DXPEDS)    fresh_redraw[PLOT_CH_DXPEDS] = true;
 
             // go now
             next_update[pp] = 0;
@@ -2279,14 +2297,30 @@ void updateWiFi(void)
             }
             break;
 
+        case PLOT_CH_DXPEDS:
+            if (t0 >= next_update[pp]) {
+                if (updateDXPeds(box, fresh_redraw[pc])) {
+                    next_update[pp] = nextPaneUpdate (pc, DXPEDS_INTERVAL);
+                    fresh_redraw[pc] = false;
+                } else
+                    next_update[pp] = nextWiFiRetry(pc);
+            }
+            break;
+
+        case PLOT_CH_DST:
+            if (t0 >= next_update[pp]) {
+                if (updateDST(box))
+                    next_update[pp] = nextPaneUpdate (pc, DST_INTERVAL);
+                else
+                    next_update[pp] = nextWiFiRetry(pc);
+            }
+            break;
+
         case PLOT_CH_N:
             break;              // lint
         }
 
     }
-
-    // freshen memory usage
-    cleanDXCluster();
 
     // freshen NCDXF_b
     checkBRB(t0);
@@ -2306,13 +2340,9 @@ void updateWiFi(void)
  */
 bool getTCPLine (WiFiClient &client, char line[], uint16_t line_len, uint16_t *ll)
 {
-    // update network stack
-    yield();
-
     // decrement available length so there's always room to add '\0'
     line_len -= 1;
 
-    // read until find \n or time out.
     uint16_t i = 0;
     while (true) {
         char c;
@@ -2329,21 +2359,6 @@ bool getTCPLine (WiFiClient &client, char line[], uint16_t line_len, uint16_t *l
         } else if (i < line_len)
             line[i++] = c;
     }
-}
-
-// handy wifi health check
-bool wifiOk()
-{
-    if (WiFi.status() == WL_CONNECTED)
-        return (true);
-
-    // retry occasionally
-    static uint32_t last_wifi;
-    if (timesUp (&last_wifi, WIFI_RETRY*1000)) {
-        initWiFi(false);
-        return (WiFi.status() == WL_CONNECTED);
-    } else
-        return (false);
 }
 
 /* arrange for everything to update immediately
@@ -2472,6 +2487,14 @@ int getNTPServers (const NTPServer **listp)
 time_t nextPaneRotation(PlotPane pp)
 {
     return (next_rotation[pp]);
+}
+
+/* force the given pane to rotate now.
+ * it's ok if pp is not actually rotating.
+ */
+void forcePaneRotation (PlotPane pp)
+{
+    next_rotation[pp] = 0;
 }
 
 /* return pane for which taps are to be ignored because a revert is in progress, if any

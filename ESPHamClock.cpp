@@ -7,9 +7,10 @@
 
 // clock, aux time and stopwatch boxes
 SBox clock_b = { 0, 65, 230, 49};
-SBox auxtime_b = { 0, 113, 205, 32};
+SBox auxtime_b = { 0, 113, 204, 32};
 SBox stopwatch_b = {149, 93, 38, 22};
-SBox lkscrn_b = {216, 117, 13, 20};     // size must match HC_RUNNER_W/H base size
+SBox lkscrn_b = {217, 118, 11, 16};     // best if odd width
+static SBox demo_b = {204, 121, 11, 13};// N.B. must match runner.pl
 
 // DE and DX map boxes
 SBox dx_info_b;                         // dx info location
@@ -83,21 +84,21 @@ static int rssi_avg;                            // running rssi mean
 #define RSSI_ALPHA 0.5F                         // rssi blending coefficient
 #define CSINFO_DROP     2                       // gap below cs_info
 #define CSINFO_H        9                       // up/wifi/version box heights
-static MCPPoller onair_poller;                  // pin polling control
 
 // de and dx sun rise/set boxes, dxsrss_b also used for DX prefix depending on dxsrss
 SBox desrss_b, dxsrss_b;
 
 
-// rotate message below call sign through several display options
+// messages below call sign rotate through several display options
 typedef enum {
-    WDSP_RSSI,                                  // show RSSI
-    WDSP_LIP,                                   // show local IP
-    WDSP_PIP,                                   // show public IP
-    WDSP_CPUTEMP,                               // show CPU temperature
-    WDSP_N,                                     // n values
-} WiFiDisplay_t;
-static WiFiDisplay_t wdsp = WDSP_RSSI;
+    ROTM_RSSI,                                  // show RSSI
+    ROTM_LIP,                                   // show local IP
+    ROTM_PIP,                                   // show public IP
+    ROTM_CPUTEMP,                               // show CPU temperature
+    ROTM_FSUSE,                                 // show file system usage
+    ROTM_N,                                     // n values
+} RotMsg_t;
+static RotMsg_t rot_msg = ROTM_RSSI;
 
 // WiFi touch control
 TouchType wifi_tt;
@@ -123,6 +124,12 @@ static char dx_override_prefix[MAX_PREF_LEN];
 // whether flash crc is ok -- from old ESP days
 uint8_t flash_crc_ok = 1;
 
+// whether and which new version is available
+static bool new_avail;
+#if !defined(NO_UPGRADE)
+static char new_version[20];
+#endif // !NO_UPGRADE
+
 // name of each DETIME setting, for menu and set_defmt
 #define X(a,b)  b,                              // expands DETIMES to name plus comma
 const char *detime_names[DETIME_N] = {
@@ -135,7 +142,8 @@ const char *detime_names[DETIME_N] = {
 static void drawVersion(bool force);
 static void checkTouch(void);
 static void drawUptime(bool force);
-static void drawWiFiInfo(void);
+static void drawRotatingMessage(void);
+static void drawScreenLock(void);
 static void toggleLockScreen(void);
 static void setDXPrefixOverride (const char *ovprefix);
 static void unsetDXPrefixOverride (void);
@@ -154,7 +162,7 @@ static void defaultState()
     // return all IO pins to stable defaults
     SWresetIO();
     satResetIO();
-    disableMCPPoller (onair_poller);
+    disableMCPPoller (ONAIR_PIN);
     radioResetIO();
 }
 
@@ -178,8 +186,16 @@ static void showDefines(void)
         _PR_MAC(_IS_FREEBSD);
     #endif
 
+    #if defined(_IS_NETBSD)
+        _PR_MAC(_IS_NETBSD);
+    #endif
+
     #if defined(_IS_LINUX_RPI)
         _PR_MAC(_IS_LINUX_RPI);
+    #endif
+
+    #if defined(_IS_LINUX_ARMBIAN)
+        _PR_MAC(_IS_LINUX_ARMBIAN);
     #endif
 
     #if defined(_NATIVE_I2C_FREEBSD)
@@ -202,12 +218,20 @@ static void showDefines(void)
         _PR_MAC(_NATIVE_GPIOD_LINUX);
     #endif
 
+    #if defined(_USE_GPIOD)
+        _PR_MAC(_USE_GPIOD);
+    #endif
+
     #if defined(_NATIVE_GPIOBC_LINUX)
         _PR_MAC(_NATIVE_GPIOBC_LINUX);
     #endif
 
     #if defined(_SUPPORT_NATIVE_GPIO)
         _PR_MAC(_SUPPORT_NATIVE_GPIO);
+    #endif
+
+    #if defined(NO_UPGRADE)
+        _PR_MAC(NO_UPGRADE);
     #endif
 
     #if defined(_SUPPORT_KX3)
@@ -238,7 +262,7 @@ void setup()
     showDefines();
 
     // random seed, not critical
-    randomSeed(micros());
+    randomSeed(getpid());
 
     // Initialise the display -- not worth continuing if not found
     if (!tft.begin(RA8875_800x480)) {
@@ -389,7 +413,7 @@ void setup()
         Serial.println("MCP: GPIO mechanism not found");
 
     // start onair poller
-    startMCPPoller (onair_poller, ONAIR_PIN, 2);
+    startMCPPoller (ONAIR_PIN);
 
     // continue with user's desired brightness
     setupBrightness();
@@ -456,21 +480,23 @@ void setup()
     // get from nvram even if set prior from setup, geolocate or gpsd
     NVReadFloat(NV_DE_LAT, &de_ll.lat_d);
     NVReadFloat(NV_DE_LNG, &de_ll.lng_d);
-    normalizeLL(de_ll);
+    de_ll.normalize();
     if (!NVReadTZ (NV_DE_TZ, de_tz)) {
         setTZAuto (de_tz);
         NVWriteTZ (NV_DE_TZ, de_tz);
     }
 
+#if !defined(NO_UPGRADE)
     // ask to update if new version available -- never returns if update succeeds
     if (!skip_skip) {
-        char nv[50];
-        if (newVersionIsAvailable (nv, sizeof(nv)) && askOTAupdate (nv)) {
+        new_avail = newVersionIsAvailable (new_version, sizeof(new_version));
+        if (new_avail && askOTAupdate (new_version, true, false)) {
             if (askPasswd ("upgrade", false))
-                doOTAupdate(nv);
+                doOTAupdate(new_version);
             eraseScreen();
         }
     }
+#endif // !NO_UPGRADE
 
     // init sensors
     initBME280();
@@ -555,7 +581,7 @@ void setup()
         setTZAuto (dx_tz);
         NVWriteTZ (NV_DX_TZ, dx_tz);
     }
-    normalizeLL (dx_ll);
+    dx_ll.normalize();
     ll2s (dx_ll, dx_c.s, DX_R);
 
     // sat pass circle
@@ -614,7 +640,7 @@ void setup()
     mapscale_b.y = rss_on ? rss_bnr_b.y - mapscale_b.h: map_b.y + map_b.h - mapscale_b.h;
 
     // check for saved satellite
-    dx_info_for_sat = initSatSelection();
+    dx_info_for_sat = initSat();
 
     // prep stopwatch
     initStopwatch();
@@ -655,7 +681,7 @@ void loop()
 
         // other goodies
         drawUptime(false);
-        drawWiFiInfo();
+        drawRotatingMessage();
         drawVersion(false);
         followBrightness();
         checkOnAirPin();
@@ -665,7 +691,6 @@ void loop()
         updateNMEALoc();
         updateCallsign (false);
         pollRadio();
-        checkFSFull();
 
         // check for touch events
         checkTouch();
@@ -785,6 +810,7 @@ void initScreen()
     initWiFiRetry();
     drawUptime(true);
     drawScreenLock();
+    drawDemoRunner();
 
     // always close so it will restart if open in any pane
     closeGimbal();
@@ -822,7 +848,7 @@ static void checkTouch()
     }
 
     // check lock
-    if (inBox (s, lkscrn_b))
+    if (inBox (s, lkscrn_b) || inBox (s, demo_b))
         runShutdownMenu();
     if (screenIsLocked())
         return;
@@ -832,9 +858,16 @@ static void checkTouch()
     // check all touch locations, ones that can be over map checked first and beware showing PANE_0
     LatLong ll;
     if (inBox (s, view_btn_b)) {
-        // set flag to draw map menu at next opportunity
-        mapmenu_pending = true;
-    } else if (!dx_info_for_sat && checkSatMapTouch (s)) {
+        if (tt == TT_TAP_BX) {
+            if (mapIsRotating()) {
+                rotateNextMap();
+                scheduleFreshMap();
+            }
+        } else {
+            // set flag to draw map menu at next opportunity
+            mapmenu_pending = true;
+        }
+    } else if (checkSatMapTouch (s)) {
         // set showing sat in DX box
         dx_info_for_sat = true;
         drawSatPass();
@@ -863,12 +896,13 @@ static void checkTouch()
             scheduleNewPlot(PLOT_CH_MOON);
             scheduleNewPlot(PLOT_CH_SDO);
             scheduleNewPlot(PLOT_CH_BC);
+            drawDEInfo();
         }
-        drawDEInfo();   // restore regardless
     } else if (!SHOWING_PANE_0() && !dx_info_for_sat && inBox (s, dx_tz.box)) {
-        if (TZMenu (dx_tz, dx_ll))
+        if (TZMenu (dx_tz, dx_ll)) {
             NVWriteTZ (NV_DX_TZ, dx_tz);
-        drawDXInfo();   // restore regardless
+            drawDXInfo();
+        }
     } else if (inBox (s, cs_info.box)) {
         doCallsignTouch (s);
     } else if (!SHOWING_PANE_0() && !dx_info_for_sat && checkPathDirTouch(s)) {
@@ -907,68 +941,54 @@ static void checkTouch()
         }
     } else if (!SHOWING_PANE_0() && !dx_info_for_sat && inCircle(s, dx_marker_c)) {
         newDX (dx_ll, NULL, NULL);
-    } else if (SHOWING_PANE_0() && checkPlotTouch(s, PANE_0)) {
+    } else if (SHOWING_PANE_0() && checkPlotTouch(tt, s, PANE_0)) {
         updateWiFi();
-    } else if (checkPlotTouch(s, PANE_1)) {
+    } else if (checkPlotTouch(tt, s, PANE_1)) {
         updateWiFi();
-    } else if (checkPlotTouch(s, PANE_2)) {
+    } else if (checkPlotTouch(tt, s, PANE_2)) {
         updateWiFi();
-    } else if (checkPlotTouch(s, PANE_3)) {
+    } else if (checkPlotTouch(tt, s, PANE_3)) {
         updateWiFi();
     } else if (inBox (s, NCDXF_b)) {
-        doNCDXFBoxTouch(s);
+        doNCDXFBoxTouch(tt, s);
     } else if (!SHOWING_PANE_0() && checkSatNameTouch(s)) {
         dx_info_for_sat = querySatSelection();
         initScreen();
     } else if (!SHOWING_PANE_0() && dx_info_for_sat && inBox (s, dx_info_b)) {
         drawDXSatMenu(s);
+
+#if !defined(NO_UPGRADE)
     } else if (inBox (s, version_b)) {
-        char nv[50];
-        if (newVersionIsAvailable(nv, sizeof(nv))) {
-            if (askOTAupdate (nv) && askPasswd ("upgrade", false))
-                doOTAupdate(nv);
+        new_avail = newVersionIsAvailable(new_version, sizeof(new_version));
+        if (new_avail) {
+            if (askOTAupdate (new_version, true, false) && askPasswd ("upgrade", false))
+                doOTAupdate(new_version);
         } else {
-            eraseScreen();
-            tft.setTextColor (RA8875_WHITE);
-            tft.setCursor (tft.width()/8, tft.height()/3);
-            selectFontStyle (BOLD_FONT, SMALL_FONT);
-            tft.print ("You're up to date!");        // match webserver response
-            wdDelay(3000);
+            (void) askOTAupdate (new_version, false, false);
         }
         initScreen();
+#endif // NO_UPGRADE
+
     } else if (inBox (s, wifi_b)) {
         // depends on what is currently displayed
-        switch (wdsp) {
-        case WDSP_RSSI:
+        switch (rot_msg) {
+        case ROTM_RSSI:
             runWiFiMeter (false, rssi_ignore);
             break;
-        case WDSP_LIP:
-            break;
-        case WDSP_PIP:
-            break;
-        case WDSP_CPUTEMP:
+        case ROTM_CPUTEMP:
             plotCPUTempHistory();
             break;
-        case WDSP_N:
+        case ROTM_FSUSE:        // fallthru
+        case ROTM_LIP:  // fallthru
+        case ROTM_PIP:
+            // sorry, nothing fun
+            break;
+        case ROTM_N:
             break;
         }
     } else if (overRSS(s)) {
         checkRSSTouch();
     }
-}
-
-/* given the degree members:
- *   clamp lat to [-90,90];
- *   modulo lng to [-180,180).
- * then fill in the radian members.
- */
-void normalizeLL (LatLong &ll)
-{
-    ll.lat_d = CLAMPF(ll.lat_d,-90,90);                 // clamp lat
-    ll.lat = deg2rad(ll.lat_d);
-
-    ll.lng_d = fmodf(ll.lng_d+(2*360+180),360)-180;     // wrap lng
-    ll.lng = deg2rad(ll.lng_d);
 }
 
 /* set new DX location from ll in dx_info.
@@ -988,7 +1008,7 @@ void newDX (LatLong &ll, const char grid[MAID_CHARLEN], const char *ovprefix)
     }
 
     // set grid and TZ
-    normalizeLL (ll);
+    ll.normalize();
     if (grid)
         NVWriteString (NV_DX_GRID, grid);
     else
@@ -1011,7 +1031,7 @@ void newDX (LatLong &ll, const char grid[MAID_CHARLEN], const char *ovprefix)
         unsetDXPrefixOverride();
 
     // enable great path unless very close to DE
-    dxpath_time = ERAD_M * simpleSphereDist (dx_ll, de_ll) > DEDX_MINPATH ? millis() : 0;
+    dxpath_time = ERAD_M * dx_ll.GSD(de_ll) > DEDX_MINPATH ? millis() : 0;
 
     // just call initEarthMap??
     drawDXInfo ();
@@ -1036,7 +1056,7 @@ void newDE (LatLong &ll, const char grid[MAID_CHARLEN])
         return;
 
     // set grid and TZ
-    normalizeLL (ll);
+    ll.normalize();
     if (grid)
         NVWriteString (NV_DE_GRID, grid);
     else
@@ -1176,7 +1196,7 @@ bool waiting4DXPath()
 static void checkOnAirPin()
 {
     // force on for debugging else read IO line which is grounded when active
-    bool on_now = debugLevel (DEBUG_RADIO, 5) || !readMCPPoller (onair_poller);
+    bool on_now = debugLevel (DEBUG_RIG, 5) || readMCPPoller (ONAIR_PIN) == false;
     setOnAirHW (on_now);
 }
 
@@ -1211,38 +1231,103 @@ void shadowString (const char *str, bool shadow, uint16_t color, uint16_t x0, ui
     tft.print (str);
 }
 
-/* draw version just below cs_info if time to recheck or force
+#if !defined(NO_UPGRADE)
+/* return whether this is a beta version
  */
-static void drawVersion(bool force)
+static bool weAreBeta (void)
 {
-    // how often to check for new version -- check much more often when we are beta
-    const uint32_t check_dt = strchr (hc_version, 'b') ? 5*60*1000UL : 6*3600*1000UL;   // millis
+    return (strchr (hc_version, 'b') != NULL);
+}
+#endif // !NO_UPGRADE
 
-    // get out fast if nothing to do yet
-    static uint32_t check_t;
-    if (!timesUp (&check_t, check_dt) && !force)
-        return;
+/* draw current version if desired and occasionally check for new.
+ */
+static void drawVersion (bool draw)
+{
 
-    // check for new version and reset timeout
-    char line[50];
-    bool new_avail = newVersionIsAvailable (line, sizeof(line));
-    check_t = millis();
+#if !defined(NO_UPGRADE)
 
-    // show current version, but highlight if new version is available
-    uint16_t col = new_avail ? RA8875_RED : GRAY;
-    selectFontStyle (LIGHT_FONT, FAST_FONT);
-    snprintf (line, sizeof(line), "V%s", hc_version);
-    uint16_t vw = getTextWidth (line);
-    tft.setTextColor (col);
-    tft.setCursor (version_b.x+version_b.w-vw, version_b.y+1);        // right justify
-    fillSBox (version_b, RA8875_BLACK);
-    // drawSBox (version_b, RA8875_GREEN);         // RBF
-    tft.print (line);
+    // occasionally check for new version, much more often if beta
+    const uint32_t checkv_dt = weAreBeta() ? 5*60*1000UL : 6*3600*1000UL;   // millis
+    static uint32_t checkv_t;
+    if (!new_avail && timesUp (&checkv_t, checkv_dt)) {
+        new_avail = newVersionIsAvailable (new_version, sizeof(new_version));
+        if (new_avail) {
+            Serial.printf ("found new version %s available\n", new_version);
+            draw = true;
+        }
+    }
+
+    // perform update if scheduled
+    if (new_avail) {
+
+        // get desired local time of automatic upgrade, if desired
+        int update_hour;
+        if (autoUpgrade(update_hour)) {
+
+            // user's now
+            time_t now = nowWO();
+
+            // establish initial check time at random moment into requested hour.
+            // N.B. may or may not allow upgrade this time if currently within the appointed hour
+            static time_t next_check;
+            if (next_check == 0) {
+                // init using local then convert back to utc, insuring first test is always in the future
+                int tz = getTZ(de_tz);
+                time_t local = now + tz;
+                next_check = local - (local%(24*3600)) + 3600*update_hour + random(3600) - tz;
+                while (now > next_check)
+                    next_check += 24*3600;
+                Serial.printf ("initial upgrade check at %ld for hour %d\n", (long)next_check, update_hour);
+            }
+
+            // ask when reach next_check then advance to next day if declined
+            if (now > next_check) {
+
+                // check for an even newer version
+                char newer_ver[20];
+                if (newVersionIsAvailable (newer_ver, sizeof(newer_ver)) && strcmp (newer_ver, new_version)) {
+                    strcpy (new_version, newer_ver);
+                    Serial.printf ("found even newer upgrade version %s\n", new_version);
+                }
+
+                Serial.printf ("auto upgrading to %s %ld > %ld hour %d\n",
+                                                    new_version, now, next_check, hour(now+getTZ(de_tz)));
+                if (askOTAupdate (new_version, true, true) && askPasswd ("upgrade", false))
+                    doOTAupdate(new_version);               // never returns
+
+                // declined, so advance to next day
+                next_check += 24*3600;
+                Serial.printf ("next upgrade check at %ld\n", (long)next_check);
+
+                // N.B. must follow next_check update because it calls us!
+                initScreen();
+            }
+        }
+
+    }
+
+#endif // !NO_UPGRADE
+
+    // draw if desired
+    if (draw) {
+        // show current version, highlight if new version is available
+        char ver[50];
+        uint16_t col = new_avail ? RA8875_RED : GRAY;
+        selectFontStyle (LIGHT_FONT, FAST_FONT);
+        snprintf (ver, sizeof(ver), "V%s", hc_version);
+        uint16_t vw = getTextWidth (ver);
+        tft.setTextColor (col);
+        tft.setCursor (version_b.x+version_b.w-vw, version_b.y+1);      // right justify
+        fillSBox (version_b, RA8875_BLACK);
+        // drawSBox (version_b, RA8875_GREEN);         // RBF
+        tft.print (ver);
+    }
 }
 
-/* draw wifi signal strength or IP or CPU temp occasionally below cs_info
+/* draw one of several possible rotating message beneath the call sign.
  */
-static void drawWiFiInfo()
+static void drawRotatingMessage()
 {
     // just once every few seconds is fine
     static uint32_t prev_ms;
@@ -1253,40 +1338,41 @@ static void drawWiFiInfo()
     tft.setTextColor (GRAY);
 
     // rotate through the possibilities until one works, ie, puts something into str[]
-    // N.B. we assume at least one case will set this!
+    // N.B. we assume at least one case will do this!
     char str[40] = "";                          // \0 until known
+    bool show_red = false;                      // warning
 
     do {
 
         // next
-        wdsp = (WiFiDisplay_t)((((int)wdsp)+1) % WDSP_N);
+        rot_msg = (RotMsg_t)((((int)rot_msg)+1) % ROTM_N);
 
-        switch (wdsp) {
+        switch (rot_msg) {
 
-        case WDSP_RSSI: {
+        case ROTM_RSSI: {
 
             static int prev_logv;               // only log large changes
 
             // read
             int rssi;
-            if (millis() > 30000 && readWiFiRSSI(rssi)) {       // initial ignore, reports of flakeness
-
-                // Serial.printf ("**************************** %d\n", rssi);
+            bool is_dbm;
+            if (millis() > 30000 && readWiFiRSSI(rssi, is_dbm)) {    // initial ignore, reports of flakeness
 
                 // blend, or use as-is if first time
                 rssi_avg = prev_logv == 0 ? rssi : roundf(rssi*RSSI_ALPHA + rssi_avg*(1-RSSI_ALPHA));
+                bool ok = (is_dbm && rssi_avg >= MIN_WIFI_DBM) || (!is_dbm && rssi_avg >= MIN_WIFI_PERCENT);
 
                 // show meter if too low unless ignored
-                if (!rssi_ignore && rssi_avg < MIN_WIFI_RSSI)
+                if (!ok && !rssi_ignore)
                     runWiFiMeter (true, rssi_ignore);
 
                 // display value
-                snprintf (str, sizeof(str), "WiFi %4d dBm", rssi_avg);
-                tft.setTextColor (rssi_avg < MIN_WIFI_RSSI ? RA8875_RED : GRAY);
+                snprintf (str, sizeof(str), "WiFi %4d%s", rssi_avg, is_dbm ? " dBm" : "%");
+                show_red = !ok;
 
-                // log if changed more than a few db
+                // log if changed more than a few
                 if (abs(rssi_avg-prev_logv) > 3) {
-                    Serial.printf ("Up %u s: RSSI %d\n", millis()/1000U, rssi_avg);
+                    Serial.printf ("RSSI %d\n", rssi_avg);
                     prev_logv = rssi_avg;
                 }
             }
@@ -1294,7 +1380,7 @@ static void drawWiFiInfo()
 
             break;
 
-        case WDSP_LIP: {
+        case ROTM_LIP: {
 
             IPAddress ip = WiFi.localIP();
             bool net_ok = ip[0] != '\0';
@@ -1308,7 +1394,7 @@ static void drawWiFiInfo()
 
             break;
 
-        case WDSP_PIP:
+        case ROTM_PIP:
 
             if (showPIP()) {
                 if (remote_addr[0]) {
@@ -1321,7 +1407,7 @@ static void drawWiFiInfo()
 
             break;
 
-        case WDSP_CPUTEMP: {
+        case ROTM_CPUTEMP: {
 
             float T;
             if (getCPUTemp (T)) {
@@ -1334,7 +1420,22 @@ static void drawWiFiInfo()
 
             break;
 
-        case WDSP_N:
+        case ROTM_FSUSE: {
+
+            DSZ_t cap, used;
+            if (getFSSize (cap, used)) {
+                bool really_is_full;
+                snprintf (str, sizeof(str), "Disk %llu%% full", 100*used/cap);
+                show_red = checkFSFull (really_is_full);
+                if (really_is_full)
+                    fatalError ("Disk is full");
+            }
+            }
+
+            break;
+
+
+        case ROTM_N:
             // lint -- never get here
             break;
 
@@ -1344,6 +1445,7 @@ static void drawWiFiInfo()
 
     // show
     selectFontStyle (LIGHT_FONT, FAST_FONT);
+    tft.setTextColor (show_red ? RA8875_RED : GRAY);
     uint16_t sw = getTextWidth(str);
     fillSBox (wifi_b, RA8875_BLACK);
     tft.setCursor (wifi_b.x+(wifi_b.w-sw)/2, wifi_b.y+1);
@@ -1555,13 +1657,14 @@ void drawAllSymbols()
     if (overMap(moon_c.s))
         drawMoon();
     updateBeacons(true);
-    drawDEMarker(false);
-    drawDXMarker(false);
     if (!overRSS(deap_c.s))
         drawDEAPMarker();
     drawOnTheAirSpotsOnMap();
     drawDXClusterSpotsOnMap();
     drawADIFSpotsOnMap();
+    drawDXPedsOnMap();
+    drawDEMarker(false);
+    drawDXMarker(false);
     drawFarthestPSKSpots();
     drawSanta ();
 
@@ -1672,39 +1775,46 @@ void setScreenLock (bool on)
 {
     if (on != screenIsLocked()) {
         toggleLockScreen();
-        // ?? setDemoMode (false);
         if (mainpage_up)
             drawScreenLock();
     }
 }
 
-/* draw the lock screen symbol according to demo and/or NV_LKSCRN_ON.
+/* draw, or erase, the demo runner
+ */
+void drawDemoRunner()
+{
+    fillSBox (demo_b, RA8875_BLACK);
+
+    if (getDemoMode()) {
+
+        // runner icon at full res
+
+        const uint16_t rx = tft.SCALESZ*demo_b.x;
+        const uint16_t ry = tft.SCALESZ*demo_b.y;
+
+        for (uint16_t dy = 0; dy < HC_RUNNER_H; dy++)
+            for (uint16_t dx = 0; dx < HC_RUNNER_W; dx++)
+                tft.drawPixelRaw (rx+dx, ry+dy, runner[dy*HC_RUNNER_W + dx]);
+
+    }
+}
+
+/* draw the lock screen symbol according to NV_LKSCRN_ON.
  */
 void drawScreenLock()
 {
     fillSBox (lkscrn_b, RA8875_BLACK);
 
-    if (getDemoMode()) {
+    uint16_t hh = lkscrn_b.h/2;
+    uint16_t hw = lkscrn_b.w/2;
 
-        // runner icon
-        const uint16_t rx = tft.SCALESZ*lkscrn_b.x;
-        const uint16_t ry = tft.SCALESZ*lkscrn_b.y;
-        for (uint16_t dy = 0; dy < HC_RUNNER_H; dy++)
-            for (uint16_t dx = 0; dx < HC_RUNNER_W; dx++)
-                tft.drawPixelRaw (rx+dx, ry+dy, pgm_read_word(&runner[dy*HC_RUNNER_W + dx]));
+    tft.fillRect (lkscrn_b.x, lkscrn_b.y+hh, lkscrn_b.w, hh, RA8875_WHITE);
+    tft.drawLine (lkscrn_b.x+hw, lkscrn_b.y+hh+2, lkscrn_b.x+hw, lkscrn_b.y+hh+hh/2, 2, RA8875_BLACK);
+    tft.drawCircle (lkscrn_b.x+hw, lkscrn_b.y+hh, hw, RA8875_WHITE);
 
-    } else {
-
-        uint16_t hh = lkscrn_b.h/2;
-        uint16_t hw = lkscrn_b.w/2;
-
-        tft.fillRect (lkscrn_b.x, lkscrn_b.y+hh, lkscrn_b.w, hh, RA8875_WHITE);
-        tft.drawLine (lkscrn_b.x+hw, lkscrn_b.y+hh+2, lkscrn_b.x+hw, lkscrn_b.y+hh+hh/2, RA8875_BLACK);
-        tft.drawCircle (lkscrn_b.x+hw, lkscrn_b.y+hh, hw, RA8875_WHITE);
-
-        if (!screenIsLocked())
-            tft.fillRect (lkscrn_b.x+hw, lkscrn_b.y, hw+1, hh, RA8875_BLACK);
-    }
+    if (!screenIsLocked())
+        tft.fillRect (lkscrn_b.x+hw+2, lkscrn_b.y, hw, hh, RA8875_BLACK);
 }
 
 /* offer menu of DE format options and engage selection
@@ -2088,7 +2198,7 @@ bool timesUp (uint32_t *prev, uint32_t atleast_dt)
  * include the ip in the name which identifies us using our public IP address.
  * return whether all ok.
  */
-static bool postDiags (void)
+bool postDiags (void)
 {
     WiFiClient pd_client;
     bool ok = false;
@@ -2237,7 +2347,7 @@ static void runShutdownMenu(void)
 
     // boxes
     uint16_t menu_x = locked ? 150 : 114;       // just one entry if locked
-    uint16_t menu_y = locked ? 120 : 34;        // just one entry if locked
+    uint16_t menu_y = locked ? 105 : 25;        // just one entry if locked
     SBox menu_b = {menu_x, menu_y, 0, 0};       // shrink wrap size
     SBox ok_b;
 
@@ -2258,6 +2368,7 @@ static void runShutdownMenu(void)
         }
 
         setDemoMode (mitems[1].set);
+        drawDemoRunner();
 
         if (mitems[2].set) {
             if (askPasswd ("configurations", true))
@@ -2265,16 +2376,20 @@ static void runShutdownMenu(void)
         }
 
         if (mitems[3].set) {
-            bool ok = postDiags();
-            const char *str = ok ? "Success" : "Fail";
-            menuMsg (menu_b, ok ? RA8875_GREEN : RA8875_RED, str);
+            if (RUSure (menu_b, mitems[3].label)) {
+                menuMsg (menu_b, RA8875_WHITE, "posting...");
+                if (postDiags())
+                    menuMsg (menu_b, RA8875_GREEN, "posting complete");
+                else
+                    menuMsg (menu_b, RA8875_RED, "posting failed");
+            }
         }
 
         if (mitems[4].set) {
             if (RUSure (menu_b, mitems[4].label) && askPasswd ("restart", true)) {
                 Serial.print ("Restarting\n");
                 eraseScreen();  // fast touch feedback
-                doReboot(false);
+                doReboot(false, false);
             }
         }
 
@@ -2337,28 +2452,17 @@ static void runShutdownMenu(void)
         }
     }
 
-    // redraw stuff nearby regardless to remove menu
-    if (do_full_init) {
-        // need full screen redo
+    if (do_full_init)
         initScreen();
-    } else {
-        // just need updating in upper corner
-        updateCallsign (true);
-        showClocks();
-        updateClocks(true);
-        drawMainPageStopwatch(true);
-        drawScreenLock();
-        drawVersion(true);
-    }
 }
 
 
 /* reboot
  */
-void doReboot(bool minus_k)
+void doReboot(bool minus_K, bool minus_0)
 {
     defaultState();
-    ESP.restart(minus_k);
+    ESP.restart (minus_K, minus_0);
     for(;;);
 }
 
@@ -2461,18 +2565,13 @@ void fatalError (const char *fmt, ...)
         const char x_msg[] = "Exit";
         bool select_restart = true;
 
-        SCoord s;
-        char kbc;
         UserInput ui = {
             screen_b,
             UI_UFuncNone,
             UF_UNUSED,
             UI_NOTIMEOUT,
             UF_NOCLOCKS,
-            s,
-            kbc,
-            false,
-            false
+            {0, 0}, TT_NONE, '\0', false, false
         };
 
         drainTouch();
@@ -2487,22 +2586,22 @@ void fatalError (const char *fmt, ...)
             // wait for any user action
             (void) waitForUser(ui);
 
-            if (kbc == CHAR_LEFT || kbc == CHAR_RIGHT) {
+            if (ui.kb_char == CHAR_LEFT || ui.kb_char == CHAR_RIGHT) {
 
                 // L/R arrow keys appear to move to opposite selection
                 select_restart = !select_restart;
 
             } else {
 
-                bool typed_ok = kbc == CHAR_CR || kbc == CHAR_NL;
+                bool typed_ok = ui.kb_char == CHAR_CR || ui.kb_char == CHAR_NL;
 
-                if ((typed_ok && select_restart) || (kbc == CHAR_NONE && inBox(s, r_b))) {
+                if ((typed_ok && select_restart) || (ui.kb_char == CHAR_NONE && inBox(ui.tap, r_b))) {
                     drawStringInBox (r_msg, r_b, true, RA8875_WHITE);
                     Serial.print ("Fatal error: rebooting\n");
-                    doReboot(false);
+                    doReboot(false, false);
                 }
 
-                if ((typed_ok && !select_restart) || (kbc == CHAR_NONE && inBox(s, x_b))) {
+                if ((typed_ok && !select_restart) || (ui.kb_char == CHAR_NONE && inBox(ui.tap, x_b))) {
                     drawStringInBox (x_msg, x_b, true, RA8875_WHITE);
                     Serial.print ("Fatal error: exiting\n");
                     doExit();

@@ -33,6 +33,8 @@ const char *diag_files[N_DIAG_FILES] = {
 
 
 // how we were made
+char build_variables[64];
+
 #if defined(_USE_FB0)
   #if defined(_CLOCK_1600x960)
       char our_make[] = "hamclock-fb0-1600x960";
@@ -71,6 +73,20 @@ const char *diag_files[N_DIAG_FILES] = {
 // public for user agent
 const char *pw_file;
 
+/* initialize build variables */
+static void initBuildVariables(void)
+{
+    build_variables[0] = '\0';  // start empty
+    #if defined(_FB_DEPTH)
+        snprintf (build_variables, sizeof(build_variables), "FB_DEPTH=%d ", _FB_DEPTH);
+    #endif
+    #if defined(_WIFI_NEVER)
+        strcat(build_variables, "WIFI_NEVER=1 ");
+    #endif
+    strTrimAll (build_variables);
+}
+
+
 
 /* return milliseconds since first call
  */
@@ -105,6 +121,11 @@ void delay (uint32_t ms)
 long random(int max)
 {
         return ((::random() >> 3) % max);
+}
+
+void randomSeed (int s)
+{
+    ::srandom(s);
 }
 
 uint16_t analogRead(int pin)
@@ -257,7 +278,7 @@ static void logSys()
         if (cwdp)
             printf ("CWD %s\n", cwdp);
         printf ("process id %d\n", getpid());
-        printf ("built as %s\n", our_make);
+        printf ("built as %s %s\n", build_variables, our_make);
         printf ("working directory is %s\n", our_dir.c_str());
         printf ("ruid %d euid %d\n", getuid(), geteuid());
         if (pw_file)
@@ -325,7 +346,7 @@ static void logOS()
 static void showVersion()
 {
         fprintf (stderr, "Version %s\n", hc_version);
-        fprintf (stderr, "built as %s\n", our_make);
+        fprintf (stderr, "built as: make %s %s\n", build_variables, our_make);
 }
 
 /* show error or usage then exit(1)
@@ -346,12 +367,11 @@ static void usage (const char *errfmt, ...)
             fprintf (stderr, "Purpose: display time and other information useful to amateur radio operators\n");
             fprintf (stderr, "Usage: %s [options]\n", me);
             fprintf (stderr, "Version %s\n", hc_version);
-            fprintf (stderr, "Built as %s\n", our_make);
+            fprintf (stderr, "Built as: make %s %s\n", build_variables, our_make);
             fprintf (stderr, "Options:\n");
-            fprintf (stderr, " -0   : remove eeprom file to restore all default values\n");
+            fprintf (stderr, " -0   : restore all original default Setup values\n");
             fprintf (stderr, " -a x : set debug name=level, bogus name gives list\n");
-            fprintf (stderr, " -b h : set backend host:port to h; default is %s:%d\n", backend_host,
-                                    backend_port);
+            fprintf (stderr, " -b h : set backend host:port to h; default is %s:%d\n", backend_host, backend_port);
             fprintf (stderr, " -d d : set working directory to d; default is %s\n", defaultAppDir().c_str());
             fprintf (stderr, " -e p : set RESTful web server port to p or -1 to disable; default is %d\n",
                                     RESTFUL_PORT);
@@ -408,7 +428,7 @@ static void crackArgs (int ac, char *av[])
         bool cl_set = false;
         int max_lw = 0;
 
-         while (--ac && **++av == '-') {
+        while (--ac && **++av == '-') {
             char *s = *av;
             while (*++s) {
                 switch (*s) {
@@ -418,28 +438,32 @@ static void crackArgs (int ac, char *av[])
                 case 'a': {
                         if (ac < 2)
                             usage ("missing name=level for -a");
-                        char *eq = strchr (*++av, '=');
-                        if (!eq)
-                            usage ("no = in -a arg");
-                        if (!setDebugLevel (*av, atoi(eq+1))) {
+                        char *debug_name = strdup (*++av);              // copy so we don't modify av[]
+                        char *debug_level = strchr (debug_name, '=');   // find name=level separator
+                        if (!debug_level)
+                            usage ("missing name=level for -a");
+                        *debug_level++ = '\0';                          // terminate name and advance to level
+                        if (!setDebugLevel (debug_name, atoi(debug_level))) {
                             prDebugs();
                             exit(1);
                         }
+                        free (debug_name);
                         ac--;
                     }
                     break;
                 case 'b': {
                         if (ac < 2)
-                            usage ("missing host name for -b");
-                        char *bh = strdup(*++av);           // copy so we don't modify av[]
-                        backend_host = bh;
-                        char *colon = strchr (bh, ':');
-                        if (colon) {
-                            *colon = '\0';
-                            backend_port = atoi(colon+1);
+                            usage ("missing host:port for -b");
+                        char *myb = strdup(*++av);              // copy so we don't modify av[]
+                        char *myb_colon = strchr (myb, ':');
+                        if (myb_colon) {
+                            *myb_colon = '\0';                  // put EOS after host
+                            backend_host = myb;
+                            backend_port = atoi(myb_colon+1);
                             if (backend_port < 1 || backend_port > 65535)
                                 usage ("-b port must be [1,65355]");
-                        }
+                        } else
+                            usage ("no : in -b arg");
                         ac--;
                     }
                     break;
@@ -605,47 +629,28 @@ static void crackArgs (int ac, char *av[])
             setX11FullScreen (full_screen);
 }
 
-/* remove the given arg from our_argv IN PLACE.
- * return whether argv_not was indeed removed.
- */
-static bool rmOurArgv (const char *argv_not)
-{
-        bool found_not = false;
-        char **to_argv = our_argv;
-        for (char **from_argv = our_argv; *from_argv != NULL; from_argv++) {
-            if (strcmp (argv_not, *from_argv) == 0) {
-                found_not = true;
-                printf ("removing %s\n", argv_not);
-            } else
-                *to_argv++ = *from_argv;
-        }
-        *to_argv = NULL;
-
-        return (found_not);
-}
-
 /* Every normal C program requires a main().
  * This is provided as magic in the Arduino IDE so here we must do it ourselves.
  */
 int main (int ac, char *av[])
 {
-        // save our args for identical restart or remote update
+        // save our args for restart or remote update
 	our_argv = av;
 
-        // always want stdout synchronous 
+        // always want stdout immediate and allow for multiple processes writing
+        fcntl (1, F_SETFL, fcntl (1, F_GETFL, 0) | O_APPEND);
         setbuf (stdout, NULL);
+
+        // initialize extra defines
+        initBuildVariables();
 
         // check args
         crackArgs (ac, av);
 
-        // log args after cracking so they honor proper diag file
+        // log args after cracking so they get into the proper diag file
         printf ("\nNew program args:\n");
         for (int i = 0; i < ac; i++)
             printf ("  argv[%d] = %s\n", i, av[i]);
-
-	// but now rm -K, see ESP::restart(bool minus_K)
-        if (rmOurArgv ("-K"))
-            ac -= 1;
 
         // log some sys info
         logSys();
@@ -657,29 +662,37 @@ int main (int ac, char *av[])
         printf ("Calling Arduino setup()\n");
 	setup();
 
-        // performance measurements
-        int cpu_us = 0, et_us = 0;      // cpu and elapsed time
-        int sleep_us = 100;             // initial sleep, usecs
-        const int sleep_dt = 10;        // sleep adjustment, usecs
-        const int max_sleep = 50000;    // max sleep each loop, usecs
-
-        #define TVUSEC(tv0,tv1) (((tv1).tv_sec-(tv0).tv_sec)*1000000 + ((tv1).tv_usec-(tv0).tv_usec))
-
 	// call Arduino loop forever
-        // this loop by itself would run 100% CPU so try to be a better citizen and throttle back
+        // this loop by itself would run 100% CPU so offer a means to be a better citizen and throttle back
         printf ("Starting Arduino loop()\n");
-	for (;;) {
 
-            // get time and usage before calling loop()
-            struct rusage ru0;
-            getrusage (RUSAGE_SELF, &ru0);
-            struct timeval tv0;
-            gettimeofday (&tv0, NULL);
+        if (max_cpu_usage == 1) {
 
-            // Ardino loop
-	    loop();
+            // pure loop
+            for (;;)
+                loop();
 
-            if (max_cpu_usage < 1) {
+        } else {
+
+            // init performance metrics in order to throttle usage
+            int cpu_us = 0, et_us = 0;      // cpu and elapsed time
+            int sleep_us = 100;             // initial sleep, usecs
+            const int sleep_dt = 10;        // sleep adjustment, usecs
+            const int max_sleep = 50000;    // max sleep each loop, usecs
+
+            #define TVUSEC(tv0,tv1) (((tv1).tv_sec-(tv0).tv_sec)*1000000 + ((tv1).tv_usec-(tv0).tv_usec))
+
+            for (;;) {
+
+                // get time and usage before calling loop()
+                struct rusage ru0;
+                getrusage (RUSAGE_SELF, &ru0);
+                struct timeval tv0;
+                gettimeofday (&tv0, NULL);
+
+                // Ardino loop
+                loop();
+
                 // cap cpu usage by sleeping controlled by a simple integral controller
                 if (cpu_us > et_us*max_cpu_usage) {
                     // back off
@@ -715,5 +728,5 @@ int main (int ac, char *av[])
 
                 // printf ("sleep_us= %10d cpu= %10d et= %10d %g\n", sleep_us, cpu_us, et_us, fmin(100,100.0*cpu_us/et_us));
             }
-	}
+        }
 }

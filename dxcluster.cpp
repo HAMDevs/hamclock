@@ -1,13 +1,11 @@
 /* handle the DX Cluster display.
  *
  * support Spider, AR and CC clusters, plus several UDP packet formats.
- * as of 3.03 replace show/header query with cty_wt_mod-ll.txt -- too big for ESP
  *
  * We actually keep two lists:
  *   dxc_spots: the complete raw list, not filtered nor sorted; length in n_dxspots.
  *   dxwl_spots: watchlist-filtered and time-sorted for display; length in dxc_ss.n_data.
  * 
- * can inject spots from local file for debugging, see getNextDXCLine()
  */
 
 #include "HamClock.h"
@@ -15,16 +13,10 @@
 
 // layout 
 #define DXC_COLOR       RA8875_GREEN
-#define CLRBOX_DX       10                      // dx clear control box center from left
-#define CLRBOX_DY       10                      // dy " center down from top
-#define CLRBOX_R        4                       // clear box radius
-#define SPOTMRNOP       (tft.SCALESZ+4)         // raw spot marker radius when no path
-
-// timing
-#define BGCHECK_DT      1000                    // background checkDXCluster period, millis
-#define MAXUSE_DT       (5*60)                  // remove all spots memory if pane not used this long, secs
-#define MAXKEEP_DT      3600                    // max age on dxc_spots list, secs
-#define DXCMSG_DT       500                     // delay before sending each cluster message, millis
+#define CLRBOX_DX       6                       // clear control box left offset
+#define CLRBOX_DY       6                       // " top offset
+#define CLRBOX_W        20                      // " width
+#define CLRBOX_H        11                      // " height
 
 // connection info
 static WiFiClient dxc_client;                   // persistent TCP connection while displayed ...
@@ -33,24 +25,29 @@ static bool multi_cntn;                         // set when cluster has noticed 
 #define MAX_LCN         10                      // max lost connections per MAX_LCDT
 #define MAX_LCDT        3600                    // max lost connections period, seconds
 
-// debug records file name
-static const char inject_fn[] = "x.dxc-injection";
-
 // ages
-static uint8_t dxc_ages[] = {10, 20, 40, 60};   // minutes
-static uint8_t dxc_age;                         // one of above, once set
-#define N_DXCAGES NARRAY(dxc_ages)              // handy count
+static const uint8_t dxc_ages[] = {10, 20, 40, 60};   // menu selections in ascending order, minutes
+static uint8_t dxc_age;                               // one of above, once set
+#define N_DXCAGES       NARRAY(dxc_ages)              // handy count
+#define MAXKEEP_DT      (60*dxc_ages[N_DXCAGES-1])    // max age to stay on dxc_spots list, secs
+
+// timing
+#define BGCHECK_DT      1000                    // background checkDXCluster period, millis
+#define DXCMSG_DT       500                     // delay before sending each cluster message, millis
+#define HBEAT_MS        60000                   // heatbeat interval, millis
 
 // state
-static DXSpot *dxc_spots;                       // malloced list, complete
+static DXSpot *dxc_spots;                       // malloced list of all spots
 static int n_dxspots;                           // n spots in dxc_spots
 static DXSpot *dxwl_spots;                      // malloced list, filtered for display, count in dxc_ss.n_data
-static ScrollState dxc_ss;                      // scrolling info
+static ScrollState dxc_ss;                      // scrolling info, and count of dxwl_spots
 static bool dxc_showbio;                        // whether click shows bio
-static time_t scrolledaway_tm;                  // time when user scrolled away from top of list
 static bool dxc_spots_changed;                  // set to rebuild display because dxc_spots changed
 static bool dxc_updateDE;                       // request to send DE location when possible
-static bool new_connection;                     // set to commence initial server handshake
+static bool new_dxc_cntn;                       // set to commence initial server handshake
+static time_t scrolledaway_tm;                  // time() when user scrolled away from top of list
+static uint32_t dxc_activity_ms;                // millis() of last socket activity
+static SBox dxcclr_b;                           // Clear spots control box
 
 
 // type
@@ -65,26 +62,26 @@ typedef enum {
 static DXClusterType cl_type;
 
 #if defined(__GNUC__)
-static void showDXClusterErr (const SBox &box, const char *fmt, ...) __attribute__ ((format (__printf__, 2, 3)));
+static void showDXClusterErr (const char *fmt, ...) __attribute__ ((format (__printf__, 1, 2)));
 static void dxcSendMsg (const char *fmt, ...) __attribute__ ((format (__printf__, 1, 2)));
 #else
-static void showDXClusterErr (const SBox &box, const char *fmt, ...);
+static void showDXClusterErr (const char *fmt, ...);
 static void dxcSendMsg (const char *fmt, ...);
 #endif
 
 
 /* draw, else erase, the clear spots control
  */
-static void drawClearListBtn (const SBox &box, bool draw)
+static void drawClearListBtn (bool draw)
 {
     uint16_t color = draw ? DXC_COLOR : RA8875_BLACK;
 
-    tft.drawRect (box.x + CLRBOX_DX - CLRBOX_R, box.y + CLRBOX_DY - CLRBOX_R,
-                  2*CLRBOX_R+1, 2*CLRBOX_R+1, color);
-    tft.drawLine (box.x + CLRBOX_DX - CLRBOX_R, box.y + CLRBOX_DY - CLRBOX_R,
-                  box.x + CLRBOX_DX + CLRBOX_R, box.y + CLRBOX_DY + CLRBOX_R, color);
-    tft.drawLine (box.x + CLRBOX_DX + CLRBOX_R, box.y + CLRBOX_DY - CLRBOX_R,
-                  box.x + CLRBOX_DX - CLRBOX_R, box.y + CLRBOX_DY + CLRBOX_R, color);
+    drawSBox (dxcclr_b, color);
+
+    selectFontStyle (LIGHT_FONT, FAST_FONT);
+    tft.setCursor (dxcclr_b.x+1, dxcclr_b.y+2);
+    tft.setTextColor (color);
+    tft.print ("CLR");
 }
 
 /* handy check whether we are, or should, show the New spots symbol
@@ -102,7 +99,7 @@ static void rebuildDXWatchList(void)
     freshenADIFFile();
 
     // extract qualifying spots
-    time_t oldest = myNow() - 60*dxc_age;               // oldest time to use, seconds
+    time_t oldest = myNow() - 60*dxc_age;               // oldest time to display, seconds
     dxc_ss.n_data = 0;                                  // reset count, don't bother to resize dxwl_spots
     for (int i = 0; i < n_dxspots; i++) {
         DXSpot &spot = dxc_spots[i];
@@ -124,7 +121,7 @@ static void rebuildDXWatchList(void)
 static void drawAllVisDXCSpots (const SBox &box)
 {
     drawVisibleSpots (WLID_DX, dxwl_spots, dxc_ss, box, DXC_COLOR);
-    drawClearListBtn (box, dxc_ss.n_data > 0);
+    drawClearListBtn (dxc_ss.n_data > 0);
 }
 
 /* handy check whether New Spot symbol needs changing on/off
@@ -172,19 +169,21 @@ static void scrollDXCDown (const SBox &box)
  */
 static void engageDXCRow (DXSpot &s)
 {
+    newDX (s.tx_ll, NULL, s.tx_call);
+    setRadioSpot(s.kHz);
     if (dxc_showbio)
         openQRZBio (s);
-    setRadioSpot(s.kHz);
-    newDX (s.tx_ll, NULL, s.tx_call);
 }
 
 /* log the given spot roughly similar to how spider spots look.
  * this is intended for logging spots from UDP.
- * DX de KD0AA:     18100.0  JR1FYS       FT8 LOUD in FL!                2156Z EL98
+ * DX de KD0AA:     18100.0  JR1FYS       FT8 LOUD in FL!                2156Z
  */
 static void logDXSpot (const char *label, const DXSpot &spot)
 {
-    dxcLog ("%s: DX de %-10s %8.1f  %s\n", label, spot.rx_call, spot.kHz, spot.tx_call);
+    const struct tm *spot_time = gmtime (&spot.spotted);
+    dxcLog ("%s: DX de %-10s %8.1f  %-44s%02d%02dZ\n", label, spot.rx_call, spot.kHz, spot.tx_call,
+                                spot_time->tm_hour, spot_time->tm_min);
 }
 
 /* add a potentially new spot to dxc_spots[].
@@ -197,7 +196,7 @@ static void addDXClusterSpot (DXSpot &new_spot, bool set_dx)
     time_t now = myNow();
     time_t ancient = now - MAXKEEP_DT;
     if (new_spot.spotted < ancient) {
-        dxcLog ("%s %g: age %ld already > %d mins\n", new_spot.tx_call, new_spot.kHz, 
+        dxcLog ("new %s %g dropped: age %ld already > %d mins\n", new_spot.tx_call, new_spot.kHz, 
             (long)((now - new_spot.spotted)/60), MAXKEEP_DT/60);
         return;
     }
@@ -216,18 +215,25 @@ static void addDXClusterSpot (DXSpot &new_spot, bool set_dx)
         if (spot.spotted < ancient) {
             dxcLog ("%s %g: aged out\n", spot.tx_call, spot.kHz);
             memmove (&dxc_spots[i], &dxc_spots[i+1], (--n_dxspots - i) * sizeof(DXSpot));
-            dxc_spots_changed = true;
-        } else {
-            // consider dupe if same tx and same band
-            if (!strcmp (spot.tx_call, new_spot.tx_call) && findHamBand (spot.kHz) == new_band) {
-                same_spot = true;
-                if (new_spot.spotted > spot.spotted) {
-                    dxcLog ("%s %g: updated\n", spot.tx_call, new_spot.kHz);
-                    spot = new_spot;
-                    dxc_spots_changed = true;           // update GUI with new age
-                } else {
-                    dxcLog ("%s %g: superseded\n", spot.tx_call, spot.kHz);
-                }
+            i -= 1;                                     // examine new [i] again next loop
+            dxc_spots_changed = true;                   // update GUI with updated list
+        } else if (!strcmp (spot.tx_call, new_spot.tx_call) && findHamBand (spot.kHz) == new_band) {
+            // consider dupe if same tx call and band
+            int spt_hr = hour(spot.spotted);
+            int spt_mn = minute(spot.spotted);
+            int new_hr = hour(new_spot.spotted);
+            int new_mn = minute(new_spot.spotted);
+            same_spot = true;
+            if (new_spot.spotted > spot.spotted) {
+                dxcLog ("%s %g: updated %02d%02dZ > %02d%02dZ\n", new_spot.tx_call, new_spot.kHz,
+                                                                new_hr, new_mn, spt_hr, spt_mn);
+                spot = new_spot;                        // update info
+                dxc_spots_changed = true;               // update GUI with new age
+            } else if (new_spot.spotted == spot.spotted) {
+                dxcLog ("%s %g: dup time %02d%02dZ\n", spot.tx_call, spot.kHz, spt_hr, spt_mn);
+            } else {
+                dxcLog ("%s %g: superseded %02d%02dZ < %02d%02dZ\n", spot.tx_call, spot.kHz,
+                                                                new_hr, new_mn, spt_hr, spt_mn);
             }
         }
     }
@@ -238,6 +244,7 @@ static void addDXClusterSpot (DXSpot &new_spot, bool set_dx)
 
     // tweak map location for unique picking
     ditherLL (new_spot.tx_ll);
+    ditherLL (new_spot.rx_ll);
 
     // append to dxc_spots
     dxc_spots = (DXSpot *) realloc (dxc_spots, (n_dxspots+1) * sizeof(DXSpot));
@@ -246,21 +253,26 @@ static void addDXClusterSpot (DXSpot &new_spot, bool set_dx)
     dxc_spots[n_dxspots++] = new_spot;
 
     // set new DX if desired
-    if (set_dx && UDPSetsDX()) {
+    if (set_dx) {
         newDX (new_spot.tx_ll, new_spot.tx_grid, new_spot.tx_call);
+
+        // move mouse too to show in info box
         SCoord s;
         ll2s (new_spot.tx_ll, s, 5);
         tft.setMouse (s.x, s.y);
     }
 
-    // note
+    // update GUI with new spot
     dxc_spots_changed = true;
+
+    // inform others who might care about a new spot
+    tellDXPedsSpotChanged();
 }
 
 
 /* display the given error message and shut down the connection.
  */
-static void showDXClusterErr (const SBox &box, const char *fmt, ...)
+static void showDXClusterErr (const char *fmt, ...)
 {
     char buf[500];
     va_list ap;
@@ -268,8 +280,7 @@ static void showDXClusterErr (const SBox &box, const char *fmt, ...)
     size_t ml = snprintf (buf, sizeof(buf), "DX Cluster error: ");
     vsnprintf (buf+ml, sizeof(buf)-ml, fmt, ap);
     va_end (ap);
-
-    plotMessage (box, RA8875_RED, buf);
+    mapMsg (3000, "%s", buf);
 
     // log
     dxcLog ("%s\n", buf);
@@ -341,6 +352,7 @@ static void detectMultiConnection (const char *line)
 
 /* send a message to dxc_client.
  * here for convenience of stdarg, logging and delay.
+ * N.B. we assume fmt will include NL
  */
 static void dxcSendMsg (const char *fmt, ...)
 {
@@ -348,21 +360,18 @@ static void dxcSendMsg (const char *fmt, ...)
     char msg[400];
     va_list ap;
     va_start (ap, fmt);
-    size_t msg_l = vsnprintf (msg, sizeof(msg)-1, fmt, ap);     // allow room for \n if not already in msg
+    (void) vsnprintf (msg, sizeof(msg), fmt, ap);
     va_end (ap);
 
-    // add nl if not already
-    if (msg_l == 0 || msg[msg_l-1] != '\n') {
-        msg[msg_l] = '\n';
-        msg[++msg_l] = '\0';
-    }
-
-    // delay
+    // friendly delay
     wdDelay (DXCMSG_DT);
 
     // send and log
     dxc_client.print (msg);
     dxcLog ("> %s", msg);
+
+    // update activity timer
+    dxc_activity_ms = millis();
 }
 
 /* send a request for recent spots such that they will arrive the same as normal
@@ -390,13 +399,17 @@ static void requestRecentSpots (void)
  */
 static void resetDXMem()
 {
-    free (dxc_spots);
-    dxc_spots = NULL;
-    n_dxspots = 0;
+    if (dxc_spots) {
+        free (dxc_spots);
+        dxc_spots = NULL;
+        n_dxspots = 0;
+    }
 
-    free (dxwl_spots);
-    dxwl_spots = NULL;
-    dxc_ss.n_data = 0;
+    if (dxwl_spots) {
+        free (dxwl_spots);
+        dxwl_spots = NULL;
+        dxc_ss.n_data = 0;
+    }
 }
 
 /* return whether the given host appears to be a multicast address
@@ -447,153 +460,6 @@ static bool queryForQRA (const char line[])
     return (strcistr (line, "Please enter your location with set/location or set/qra") != NULL);
 }
 
-/* try to connect to the cluster.
- * if success: dxc_client or udp_server is live and return true,
- * else: both are closed, display error msg in box, return false.
- * N.B. inforce MAX_LCN
- */
-static bool connectDXCluster (const SBox &box)
-{
-    // check max lost connection rate
-    if (checkLostConnRate()) {
-        showDXClusterErr (box, "Hit max %d lost connections/hr limit", MAX_LCN);
-        return (false);
-    }
-
-    // reset list and view
-    resetDXMem();
-
-    // reset connection flag
-    multi_cntn = false;
-
-    // get cluster connection info
-    const char *dxhost = getDXClusterHost();
-    int dxport = getDXClusterPort();
-
-    if (useWSJTX()) {
-
-        // create fresh UDP for WSJT-X
-        udp_server.stop();
-
-        // open normal or multicast
-        if (isHostMulticast (dxhost)) {
-
-            // reformat as IPAddress
-            unsigned o1, o2, o3, o4;
-            if (sscanf (dxhost, "%u.%u.%u.%u", &o1, &o2, &o3, &o4) != 4) {
-                showDXClusterErr (box, "Multicast address must be formatted as a.b.c.d: %s", dxhost);
-                return (false);
-            }
-            IPAddress ifIP(0,0,0,0);                        // ignored
-            IPAddress mcIP(o1,o2,o3,o4);
-
-            if (udp_server.beginMulticast (ifIP, mcIP, dxport)) {
-                dxcLog ("multicast %s:%d ok\n", dxhost, dxport);
-                cl_type = CT_UDP;
-                return (true);
-            } else {
-                showDXClusterErr (box, "multicast %s:%d failed", dxhost, dxport);
-                return (false);
-            }
-
-        } else {
-
-            if (udp_server.begin(dxport)) {
-                dxcLog ("Listening to UDP port %d\n", dxport);
-                cl_type = CT_UDP;
-                return (true);
-            } else {
-                showDXClusterErr (box, "Failed UDP port %d connection", dxport);
-                return (false);
-            }
-        }
-
-    } else {
-
-        // open fresh socket
-        dxc_client.stop();
-        if (wifiOk() && dxc_client.connect(dxhost, dxport)) {
-
-            // valid connection -- keep an eye out for lost connection
-
-            // look alive
-            updateClocks(false);
-            dxcLog ("connect %s:%d ok\n", dxhost, dxport);
-
-            // assume first question is asking for call.
-            // don't try to read with getTCPLine because first line is "login: " without trailing nl
-            const char *login = getDXClusterLogin();
-            dxcLog ("logging in as %s\n", login);
-            dxcSendMsg ("%s\n", login);
-
-            // look for first prompt and watch for clue about type of cluster along the way
-            uint16_t bl;
-            char buf[200];
-            const size_t bufl = sizeof(buf);
-            cl_type = CT_UNKNOWN;
-            bool rx_gt = false;
-            while (cl_type == CT_UNKNOWN && rx_gt == false && getTCPLine (dxc_client, buf, bufl, &bl)) {
-                dxcLog ("< %s\n", buf);
-
-                strtolower(buf);
-                detectMultiConnection (buf);
-
-                if (queryForQRA (buf)) {
-                    dxc_updateDE = true;
-                    cl_type = CT_DXSPIDER;
-                } else if (strstr (buf, "dx") && strstr (buf, "spider"))
-                    cl_type = CT_DXSPIDER;
-                else if (strstr (buf, " cc "))
-                    cl_type = CT_VE7CC;
-                else if (strstr (buf, "ar-cluster"))
-                    cl_type = CT_ARCLUSTER;
-
-                // could just wait for timeout but usually ok to stop if find what looks like a prompt
-                if (buf[bl-1] == '>')
-                    rx_gt = true;
-            }
-
-            // if no id string but do see > assume it's M0CKE's fire hose
-            if (cl_type == CT_UNKNOWN && rx_gt)
-                cl_type = CT_READONLY;
-
-            // what is it?
-            if (cl_type == CT_READONLY)
-                dxcLog ("Cluster type is unknown but did see \">\" so assuming read-only\n");
-            else if (cl_type == CT_DXSPIDER)
-                dxcLog ("Cluster is Spider\n");
-            else if (cl_type == CT_ARCLUSTER)
-                dxcLog ("Cluster is AR\n");
-            else if (cl_type == CT_VE7CC)
-                dxcLog ("Cluster is CC\n");
-            else {
-                incLostConn();
-                showDXClusterErr (box, "Unknown cluster type");
-                return (false);
-            }
-
-            // confirm still ok
-            if (!dxc_client) {
-                incLostConn();
-                if (multi_cntn)
-                    showDXClusterErr (box, "Multiple logins");
-                else
-                    showDXClusterErr (box, "Login failed");
-                return (false);
-            }
-
-            // all ok
-            dxcLog ("Cluster connection now operational\n");
-            return (true);
-
-        } else {
-
-            showDXClusterErr (box, "%s:%d Connection failed", dxhost, dxport);
-            return (false);
-        }
-    }
-}
-
 /* display the current cluster host in the given color
  */
 static void showDXCHost (const SBox &box, uint16_t c)
@@ -631,12 +497,19 @@ static void sendDELLGrid()
     char maid[MAID_CHARLEN];
     getNVMaidenhead (NV_DE_GRID, maid);
 
-    if (cl_type == CT_DXSPIDER || cl_type == CT_VE7CC) {
+    // command syntax depends on type
+
+    switch (cl_type) {
+
+    case CT_DXSPIDER:   // fallthru
+    case CT_VE7CC:
 
         // set grid
         dxcSendMsg ("set/qra %s\n", maid);
 
-    } else if (cl_type == CT_ARCLUSTER) {
+        break;
+
+    case CT_ARCLUSTER:
 
         // friendly turn off skimmer just avoid getting swamped
         dxcSendMsg ("set dx filter not skimmer\n");
@@ -644,6 +517,12 @@ static void sendDELLGrid()
         // set grid
         dxcSendMsg ("set station grid %s\n", maid);
 
+        break;
+
+    default:
+
+        // other have no such command
+        break;
     }
 }
 
@@ -653,6 +532,9 @@ static void initDXGUI (const SBox &box)
 {
     // prep box
     prepPlotBox (box);
+
+    // locate the Clr box
+    dxcclr_b = {(uint16_t)(box.x+CLRBOX_DX), (uint16_t)(box.y+CLRBOX_DY), CLRBOX_W, CLRBOX_H};
 
     // title
     const char *title = BOX_IS_PANE_0(box) ? "Cluster" : "DX Cluster";
@@ -665,52 +547,8 @@ static void initDXGUI (const SBox &box)
     // init scroller for this box size but leave n_data
     dxc_ss.max_vis = (box.h - LISTING_Y0)/LISTING_DY;
     dxc_ss.initNewSpotsSymbol (box, DXC_COLOR);
-}
-
-/* connect dxc_client to a dx cluster or udp_server.
- * return whether successful.
- */
-static bool initDXCluster(const SBox &box)
-{
-    // prep box
-    initDXGUI (box);
+    dxc_ss.dir = dxc_ss.DIR_FROMSETUP;
     dxc_ss.scrollToNewest();
-
-    // show cluster host busy
-    showDXCHost (box, RA8875_YELLOW);
-
-    // connect to dx cluster
-    if (connectDXCluster(box)) {
-
-        // show host in green
-        showDXCHost (box, RA8875_GREEN);
-
-        // get max age
-        if (!NVReadUInt8 (NV_DXCAGE, &dxc_age)) {
-            dxc_age = dxc_ages[1];
-            NVWriteUInt8 (NV_DXCAGE, dxc_age);
-        }
-
-        // determine dxc_showbio
-        uint8_t bio = 0;
-        if (getQRZId() != QRZ_NONE) {
-            if (!NVReadUInt8 (NV_DXCBIO, &bio)) {
-                bio = 0;
-                NVWriteUInt8 (NV_DXCBIO, bio);
-            }
-        }
-        dxc_showbio = (bio != 0);
-
-        // note for background
-        new_connection = true;
-
-        // ok
-        return (true);
-
-    } // else already displayed error message
-
-    // sorry
-    return (false);
 }
 
 
@@ -782,10 +620,9 @@ static void runDXClusterMenu (const SBox &box)
         }
 
         // must recompile to update wl but runMenu already insured wl compiles ok
-        char ynot[100];
-        if (lookupWatchListState (mtext.label) != WLA_OFF
-                                && !compileWatchList (WLID_DX, mtext.text, ynot, sizeof(ynot)))
-            fatalError ("dxc failed recompling wl %s: %s", mtext.text, ynot);
+        Message ynot;
+        if (lookupWatchListState (mtext.label) != WLA_OFF && !compileWatchList (WLID_DX, mtext.text, ynot))
+            fatalError ("dxc failed recompling wl %s: %s", mtext.text, ynot.get());
         setWatchList (WLID_DX, mtext.label, mtext.text);
         dxcLog ("set WL to %s %s\n", mtext.label, mtext.text);
 
@@ -796,13 +633,6 @@ static void runDXClusterMenu (const SBox &box)
         dxc_spots_changed = true;
         scheduleNewPlot (PLOT_CH_DXCLUSTER);
 
-    } else {
-
-        // cancelled so just restore 
-        initDXGUI (box);
-        showDXCHost (box, RA8875_GREEN);
-        drawAllVisDXCSpots (box);
-
     }
 
 
@@ -810,42 +640,27 @@ static void runDXClusterMenu (const SBox &box)
     free (mtext.text);
 }
 
-/* get next line from dxc_client, or inject from local debug file.
+/* send something end-to-end just to grease the connection for all intermediate routers
+ */
+static void sendHeartbeat(void)
+{
+    // can not find anything published for AR Cluster
+
+    dxcSendMsg ("\r\n");
+}
+
+/* get next line from dxc_client.
  * return whether line is ready.
  */
 static bool getNextDXCLine (char line[], size_t ll)
 {
-    // keep open for subsequent reads
-    static FILE *fp;
-
-    // open injection file if debugging
-    if (debugLevel (DEBUG_DXC, 2) && fp == NULL) {
-        fp = fopen (inject_fn, "r");
-        if (fp)
-            dxcLog ("reading from %s\n", inject_fn);
-        else
-            dxcLog ("%s: %s", inject_fn, strerror (errno));
-    }
-
-    // read from injection else normal
-    if (fp) {
-        // DX de IK0CHU:     3575.0  II0WWA       22.24 World Wide Award 2025    2224Z
-        if (fgets (line, ll, fp)) {
-            line[strlen(line)-1] = '\0';                // rm nl like getTCPLine()
-            return (true);
-        } else {
-            // start over
-            dxcLog ("%s: EOF", inject_fn);
-            fclose (fp);
-            fp = NULL;
-            return (false);
-        }
-    } else {
-        bool ok = dxc_client.available() && getTCPLine (dxc_client, line, ll, NULL);
-        if (ok && queryForQRA (line))
+    bool ok = dxc_client.available() && getTCPLine (dxc_client, line, ll, NULL);
+    if (ok) {
+        if (queryForQRA (line))
             dxc_updateDE = true;
-        return (ok);
+        dxc_activity_ms = millis();
     }
+    return (ok);
 }
 
 /* get next UDP packet up to packet_size from udp_server.
@@ -877,6 +692,97 @@ static int getUDPPacket (uint8_t packet[], int packet_size)
 }
 
 
+/* handle all incoming UDP -- called by checkDXCluster()
+ */
+static void incomingUDP()
+{
+    // drain ALL pending UDP packets
+
+    uint8_t packet[2000];
+    int p_len;
+    while ((p_len = getUDPPacket (packet, sizeof(packet)-1)) > 0) {         // allow for adding EOS
+
+        // add EOS
+        if (debugLevel (DEBUG_DXC, 1))
+            dxcLog ("UDP: read packet containing %d bytes\n", p_len);
+        packet[p_len] = '\0';
+
+        // auto-check several popular formats
+        DXSpot spot;
+        uint8_t *bp = packet;
+        if (wsjtxIsStatusMsg (&bp)) {
+            if (wsjtxParseStatusMsg (bp, spot)) {
+                if (useUDPSpot (spot)) {
+                    logDXSpot ("WSJT-X", spot);
+                    addDXClusterSpot (spot, UDPSetsDX());
+                }
+            }
+        } else if (crackXMLSpot ((char *)packet, spot)) {
+            if (useUDPSpot (spot)) {
+                logDXSpot ("XML", spot);
+                addDXClusterSpot (spot, UDPSetsDX());
+            }
+        } else if (crackADIFSpot ((char *)packet, spot)) {
+            if (useUDPSpot (spot)) {
+                logDXSpot ("ADIF", spot);
+                addDXClusterSpot (spot, UDPSetsDX());
+            }
+        } else {
+            dxcLog ("received unrecognized UDP packet\n");
+        }
+    }
+}
+
+/* handle all incoming DX Cluster -- called by checkDXCluster()
+ */
+static void incomingDXC()
+{
+    // roll all pending new spots into list as fast as possible but don't block if nothing waiting
+    char line[120];
+    while (getNextDXCLine (line, sizeof(line))) {
+
+        // note incoming message and time
+        dxcLog ("< %s\n", line);
+        detectMultiConnection (line);
+
+        // look alive
+        updateClocks(false);
+
+        // crack and add
+        DXSpot new_spot;
+        if (crackClusterSpot (line, new_spot))
+            addDXClusterSpot (new_spot, false);        // already logged above
+    }
+    
+    // send fresh location whenever requested
+    if (dxc_updateDE) {
+        sendDELLGrid();
+        dxc_updateDE = false;
+    }
+
+    // new connections first send all user commands then request recent spots subject to those cmds.
+    if (new_dxc_cntn) {
+        static bool first_user_sent;
+        if (sendNextUserCommand (new_dxc_cntn && !first_user_sent)) {
+            requestRecentSpots();
+            first_user_sent = false;
+            new_dxc_cntn = false;
+        } else
+            first_user_sent = true;
+    }
+
+    // send heartbeat if idle too long
+    if (cl_type != CT_READONLY && timesUp (&dxc_activity_ms, HBEAT_MS))
+        sendHeartbeat();
+
+    // check connection still ok
+    if (!dxc_client) {
+        dxcLog ("bg lost connection\n");
+        incLostConn();
+        closeDXCluster();
+    }
+}
+
 /* insure cluster connection is closed
  */
 void closeDXCluster()
@@ -891,31 +797,219 @@ void closeDXCluster()
         dxcLog ("WSTJ-X disconnect %s\n", udp_server ?"failed":"ok");
     }
 
-    // reset multi flag
+    // reset mem and multi flag
+    resetDXMem();
     multi_cntn = false;
+}
+
+/* try to connect to the cluster.
+ * if success: dxc_client or udp_server is live, perform other prep and return true,
+ *       else: both are closed, display mapMsg, return false.
+ * use mapMsg to display progress or errors.
+ * N.B. inforce MAX_LCN
+ */
+bool connectDXCluster (void)
+{
+    // check max lost connection rate
+    if (checkLostConnRate()) {
+        showDXClusterErr ("Hit max %d lost connections/hr limit", MAX_LCN);
+        return (false);
+    }
+
+    // reset list and view
+    resetDXMem();
+
+    // get cluster connection info
+    const char *dxhost = getDXClusterHost();
+    int dxport = getDXClusterPort();
+
+    if (useWSJTX()) {
+
+
+        // create fresh UDP for WSJT-X
+        udp_server.stop();
+
+        // open normal or multicast
+        if (isHostMulticast (dxhost)) {
+
+            mapMsg (0, "Connecting to multicat UDP %s:%d", dxhost, dxport);
+
+            // reformat as IPAddress
+            unsigned o1, o2, o3, o4;
+            if (sscanf (dxhost, "%u.%u.%u.%u", &o1, &o2, &o3, &o4) != 4) {
+                showDXClusterErr ("Bad Multicast format: %s", dxhost);
+                return (false);
+            }
+            IPAddress ifIP(0,0,0,0);                        // ignored
+            IPAddress mcIP(o1,o2,o3,o4);
+
+            if (udp_server.beginMulticast (ifIP, mcIP, dxport)) {
+                dxcLog ("multicast %s:%d ok\n", dxhost, dxport);
+                cl_type = CT_UDP;
+            } else {
+                showDXClusterErr ("multicast %s:%d failed", dxhost, dxport);
+                return (false);
+            }
+
+            mapMsg (0, "Listening to UDP %s:%d", dxhost, dxport);
+
+        } else {
+
+            mapMsg (0, "Connecting to UDP port %d", dxport);
+
+            if (udp_server.begin(dxport)) {
+                dxcLog ("Listening to UDP port %d\n", dxport);
+                cl_type = CT_UDP;
+            } else {
+                showDXClusterErr ("Failed UDP port %d connection", dxport);
+                return (false);
+            }
+
+            mapMsg (0, "Listening to UDP port %d", dxport);
+        }
+
+    } else {
+
+        mapMsg (0, "Connecting to %s:%d", dxhost, dxport);
+
+        // open fresh socket
+        dxc_client.stop();
+        if (dxc_client.connect(dxhost, dxport)) {
+
+            // valid connection -- keep an eye out for lost connection
+
+            // look alive
+            updateClocks(false);
+            dxcLog ("connect %s:%d ok\n", dxhost, dxport);
+
+            // assume first question is asking for call.
+            // don't try to read with getTCPLine because first line is "login: " without trailing nl
+            const char *login = getDXClusterLogin();
+            dxcLog ("logging in as %s\n", login);
+            dxcSendMsg ("%s\n", login);
+
+            // look for first prompt and watch for clue about type of cluster along the way
+            uint16_t bl;
+            char buf[200];
+            const size_t bufl = sizeof(buf);
+            cl_type = CT_UNKNOWN;
+            bool rx_gt = false;
+            while (cl_type == CT_UNKNOWN && rx_gt == false && getTCPLine (dxc_client, buf, bufl, &bl)) {
+                dxcLog ("< %s\n", buf);
+
+                strtolower(buf);
+                detectMultiConnection (buf);
+
+                if (queryForQRA (buf)) {
+                    dxc_updateDE = true;
+                    cl_type = CT_DXSPIDER;
+                } else if (strstr (buf, "dx") && strstr (buf, "spider"))
+                    cl_type = CT_DXSPIDER;
+                else if (strstr (buf, " cc "))
+                    cl_type = CT_VE7CC;
+                else if (strstr (buf, "ar-cluster"))
+                    cl_type = CT_ARCLUSTER;
+
+                // could just wait for timeout but usually ok to stop if find what looks like a prompt
+                if (buf[bl-1] == '>')
+                    rx_gt = true;
+            }
+
+            // if no id string but do see > assume it's M0CKE's fire hose
+            if (cl_type == CT_UNKNOWN && rx_gt)
+                cl_type = CT_READONLY;
+
+            // what is it?
+            if (cl_type == CT_READONLY)
+                dxcLog ("Cluster type is unknown but did see \">\" so assuming read-only\n");
+            else if (cl_type == CT_DXSPIDER)
+                dxcLog ("Cluster is Spider\n");
+            else if (cl_type == CT_ARCLUSTER)
+                dxcLog ("Cluster is AR\n");
+            else if (cl_type == CT_VE7CC)
+                dxcLog ("Cluster is CC\n");
+            else {
+                incLostConn();
+                showDXClusterErr ("Unknown cluster type");
+                return (false);
+            }
+
+            // confirm still ok
+            if (!dxc_client) {
+                incLostConn();
+                if (multi_cntn)
+                    showDXClusterErr ("Multiple logins");
+                else
+                    showDXClusterErr ("Login failed");
+                return (false);
+            }
+
+            // all ok
+            dxcLog ("Cluster connection now operational\n");
+            mapMsg (1000, "Connected to %s:%d", dxhost, dxport);
+
+        } else {
+
+            showDXClusterErr ("%s:%d Connection failed", dxhost, dxport);
+            return (false);
+        }
+    }
+
+
+    // if get here the connection is ready, finish remaining prep
+
+    // get max age
+    if (!NVReadUInt8 (NV_DXCAGE, &dxc_age)) {
+        dxc_age = dxc_ages[1];
+        NVWriteUInt8 (NV_DXCAGE, dxc_age);
+    }
+
+    // determine dxc_showbio
+    uint8_t bio = 0;
+    if (getQRZId() != QRZ_NONE) {
+        if (!NVReadUInt8 (NV_DXCBIO, &bio)) {
+            bio = 0;
+            NVWriteUInt8 (NV_DXCBIO, bio);
+        }
+    }
+    dxc_showbio = (bio != 0);
+
+    // note for background
+    new_dxc_cntn = true;
+
+    // fresh heartbeat
+    dxc_activity_ms = myNow();
+
+    // ok
+    return (true);
 }
 
 /* called often while pane is visible, fresh is set when newly so.
  * connect if not already then show list.
  * return whether connection is open.
- * N.B. we never read new spots, that is done by checkDXCluster()
+ * N.B. we never read new spots here, that is done by checkDXCluster()
  */
 bool updateDXCluster (const SBox &box, bool fresh)
 {
     // insure connected
-    if (!isDXClusterConnected() && !initDXCluster(box)) // shows error message in box
-        return (false);
+    if (!isDXClusterConnected()) {
+        if (!connectDXCluster()) {                              // shows mapMsg if trouble
+            initDXGUI (box);
+            showDXCHost (box, RA8875_RED);
+            return (false);
+        }
+        fresh = true;
+    }
 
-    // fresh prep
+    // prep fresh box
     if (fresh) {
         initDXGUI (box);
-        dxc_ss.scrollToNewest();
         showDXCHost (box, RA8875_GREEN);
     }
 
     if (dxc_ss.atNewest()) {
-        // rebuild displayed spots list when master list changes
-        if (dxc_spots_changed) {
+        // rebuild displayed spots list when master list changes or oldest spot ages out
+        if (dxc_spots_changed || (n_dxspots > 0 && dxc_spots[0].spotted < myNow() - MAXKEEP_DT)) {
             rebuildDXWatchList();
             dxc_spots_changed = false;
             dxc_ss.drawNewSpotsSymbol (false, false);           // insure off
@@ -940,7 +1034,7 @@ bool updateDXCluster (const SBox &box, bool fresh)
 /* called often to add any new spots to list IFF connection is already open.
  * N.B. this is not a thread but can be thought of as a "background" function, no GUI.
  * N.B. we never open the cluster connection, that is done by updateDXCluster() but we will close it
- * if there have been no activity
+ *      if nothing is using it.
  */
 void checkDXCluster()
 {
@@ -953,102 +1047,28 @@ void checkDXCluster()
     if (!timesUp (&prev_check, BGCHECK_DT))
         return;
 
-    // close if not selected in any pane
-    if (findPaneForChoice(PLOT_CH_DXCLUSTER) == PANE_NONE) {
-        dxcLog ("closing because no longer in any pane\n");
+    // close if not selected in any pane or by dxpeds
+    if (findPaneForChoice(PLOT_CH_DXCLUSTER) == PANE_NONE && !dxpedsWatchingCluster()) {
+        dxcLog ("closing because no longer in any pane or used by DXPeds\n");
         closeDXCluster();
         return;
     }
 
-    if (cl_type == CT_UDP && udp_server) {
-
-        // drain ALL pending UDP packets
-
-        uint8_t packet[2000];
-        int p_len;
-        while ((p_len = getUDPPacket (packet, sizeof(packet)-1)) > 0) {         // allow for adding EOS
-
-            // add EOS
-            if (debugLevel (DEBUG_DXC, 1))
-                dxcLog ("UDP: read packet containing %d bytes\n", p_len);
-            packet[p_len] = '\0';
-
-            // auto-check several popular formats
-            DXSpot spot;
-            uint8_t *bp = packet;
-            if (wsjtxIsStatusMsg (&bp)) {
-                if (wsjtxParseStatusMsg (bp, spot)) {
-                    logDXSpot ("WSJT-X", spot);
-                    addDXClusterSpot (spot, true);
-                }
-            } else if (crackN1MMSpot ((char *)packet, spot)) {
-                logDXSpot ("N1MM", spot);
-                addDXClusterSpot (spot, true);
-            } else if (crackDXLogSpot ((char *)packet, spot)) {
-                logDXSpot ("DXLog", spot);
-                addDXClusterSpot (spot, true);
-            } else if (crackLog4OMSpot ((char *)packet, spot)) {
-                logDXSpot ("Log4OM", spot);
-                addDXClusterSpot (spot, true);
-            } else {
-                dxcLog ("received unrecognized UDP packet\n");
-            }
-        }
-    }
-
-    else if ((cl_type==CT_DXSPIDER || cl_type==CT_ARCLUSTER || cl_type==CT_VE7CC || cl_type==CT_READONLY)
-                                && dxc_client) {
-
-        // roll all pending new spots into list as fast as possible
-
-        // check status first.. fairly expensive
-        if (!wifiOk()) {
-
-            dxcLog ("bg has no network\n");
-            closeDXCluster();
-
-        } else {
-
-            // don't block if nothing waiting
-            char line[120];
-            while (getNextDXCLine (line, sizeof(line))) {
-
-                dxcLog ("< %s\n", line);
-                detectMultiConnection (line);
-
-                // look alive
-                updateClocks(false);
-
-                // crack and add
-                DXSpot new_spot;
-                if (crackClusterSpot (line, new_spot))
-                    addDXClusterSpot (new_spot, false);        // already logged above
-            }
-            
-            // send fresh location whenever requested
-            if (dxc_updateDE) {
-                sendDELLGrid();
-                dxc_updateDE = false;
-            }
-
-            // new connections first send all user commands then request recent spots subject to those cmds.
-            if (new_connection) {
-                static bool first_user_sent;
-                if (sendNextUserCommand (new_connection && !first_user_sent)) {
-                    requestRecentSpots();
-                    first_user_sent = false;
-                    new_connection = false;
-                } else
-                    first_user_sent = true;
-            }
-
-            // check connection still ok
-            if (!dxc_client) {
-                dxcLog ("bg lost connection\n");
-                incLostConn();
-                closeDXCluster();
-            }
-        }
+    // check for more depending on type
+    switch (cl_type) {
+    case CT_UDP:
+        if (udp_server)
+            incomingUDP();
+        break;
+    case CT_DXSPIDER:   // fallthru
+    case CT_ARCLUSTER:  // fallthru
+    case CT_VE7CC:      // fallthru
+    case CT_READONLY:   // fallthru
+        if (dxc_client)
+            incomingDXC();
+        break;
+    case CT_UNKNOWN:
+        break;
     }
 }
 
@@ -1075,11 +1095,10 @@ bool checkDXClusterTouch (const SCoord &s, const SBox &box)
         }
 
         // clear control?
-        if (s.y < box.y + CLRBOX_DY+CLRBOX_R && s.x < box.x + CLRBOX_DX+CLRBOX_R) {
+        if (inBox (s, dxcclr_b)) {
             dxcLog ("User erased list of %d spots, %d qualified\n", n_dxspots, dxc_ss.n_data);
             resetDXMem();
             initDXGUI(box);
-            dxc_ss.scrollToNewest();
             showDXCHost (box, RA8875_GREEN);
             return (true);
         }
@@ -1134,6 +1153,13 @@ bool getDXClusterSpots (DXSpot **spp, uint8_t *nspotsp)
     return (false);
 }
 
+/* return whether cluster is currently connected
+ */
+bool isDXClusterConnected()
+{
+    return (useDXCluster() && (dxc_client || udp_server));
+}
+
 /* draw all qualiying paths and spots on map, as desired
  */
 void drawDXClusterSpotsOnMap ()
@@ -1142,43 +1168,73 @@ void drawDXClusterSpotsOnMap ()
     if (!isDXClusterConnected())
         return;
 
-    // draw all paths then labels
-    for (int i = 0; i < dxc_ss.n_data; i++) {
-        DXSpot &si = dxwl_spots[i];
-        drawSpotPathOnMap (si);
-    }
-    for (int i = 0; i < dxc_ss.n_data; i++) {
-        DXSpot &si = dxwl_spots[i];
-        drawSpotLabelOnMap (si, LOME_TXEND, LOMD_ALL);
-        drawSpotLabelOnMap (si, LOME_RXEND, LOMD_JUSTDOT);
-    }
-}
+    // in use by dxpeds?
+    bool dxpeds_using = dxpedsWatchingCluster();
 
-/* return whether cluster is currently connected
- */
-bool isDXClusterConnected()
-{
-    return (useDXCluster() && (dxc_client || udp_server));
+    // in use by us?
+    bool dxc_using = findPaneForChoice(PLOT_CH_DXCLUSTER) != PANE_NONE;
+
+    // skip if neither of these are running
+    if (!dxpeds_using && !dxc_using)
+        return;
+
+    // in use just by DXPeds?
+    bool just_dxpeds = dxpeds_using && !dxc_using;
+
+    // must use full list if not using DXC pane
+    DXSpot *spots          = just_dxpeds ? dxc_spots : dxwl_spots;
+    int n_spots            = just_dxpeds ? n_dxspots : dxc_ss.n_data;
+    LabelOnMapDot tx_label = just_dxpeds ? LOMD_JUSTDOT : LOMD_ALL;
+
+    // draw paths then overlay labels
+    for (int i = 0; i < n_spots; i++) {
+        DXSpot &si = spots[i];
+        if (dxc_using || (dxpeds_using && findDXPedsCall (&si))) {
+            drawSpotPathOnMap (si);
+        }
+    }
+    for (int i = 0; i < n_spots; i++) {
+        DXSpot &si = spots[i];
+        if (dxc_using || (dxpeds_using && findDXPedsCall (&si))) {
+            drawSpotLabelOnMap (si, LOME_TXEND, tx_label);
+            drawSpotLabelOnMap (si, LOME_RXEND, LOMD_JUSTDOT);
+        }
+    }
 }
 
 /* find closest spot and location on either end to given ll, if any.
  */
-bool getClosestDXCluster (const LatLong &ll, DXSpot *sp, LatLong *llp)
+bool getClosestDXCluster (LatLong &ll, DXSpot *sp, LatLong *llp)
 {
-    return (isDXClusterConnected() && getClosestSpot (dxwl_spots, dxc_ss.n_data, LOME_BOTH, ll, sp, llp));
-}
+    // skip if we are not running
+    if (!isDXClusterConnected())
+        return (false);
 
-/* remove all spots memory if unused for some time
- */
-void cleanDXCluster()
-{
-    if (dxc_spots || dxwl_spots) {
-        static time_t last_used;
-        if (findPaneForChoice(PLOT_CH_DXCLUSTER) != PANE_NONE)
-            last_used = myNow();
-        else if (myNow() - last_used > MAXUSE_DT)
-            resetDXMem();
-    }
+    // in use by dxpeds?
+    bool dxpeds_using = dxpedsWatchingCluster();
+
+    // in use by us?
+    bool dxc_using = findPaneForChoice(PLOT_CH_DXCLUSTER) != PANE_NONE;
+
+    // skip if neither of these are running
+    if (!dxpeds_using && !dxc_using)
+        return (false);
+
+    // in use just by DXPeds?
+    bool just_dxpeds = dxpeds_using && !dxc_using;
+
+    // must use full list if not using DXC pane, else limit to just peds
+    DXSpot *spots  = just_dxpeds ? dxc_spots : dxwl_spots;
+    int n_spots    = just_dxpeds ? n_dxspots : dxc_ss.n_data;
+    SpotFilter sfp = just_dxpeds ? findDXPedsCall : NULL;
+
+    // find closest spot, if any
+    bool found = getClosestSpot (spots, n_spots, sfp, LOME_BOTH, ll, sp, llp);
+    if (!found)
+        return (false);
+
+    // ok, whatever
+    return (found);
 }
 
 /* return spot in our pane if under ms
@@ -1201,7 +1257,7 @@ bool getDXCPaneSpot (const SCoord &ms, DXSpot *dxs, LatLong *ll)
     // scan listed spots for one located at ms
     uint16_t y0 = plot_b[pp].y + LISTING_Y0;
     int min_i, max_i;
-    if (dxc_ss.getVisIndices (min_i, max_i) > 0) {
+    if (dxc_ss.getVisDataIndices (min_i, max_i) > 0) {
         for (int i = min_i; i <= max_i; i++) {
             listrow_b.y = y0 + dxc_ss.getDisplayRow(i) * LISTING_DY;
             if (inBox (ms, listrow_b)) {
@@ -1217,29 +1273,26 @@ bool getDXCPaneSpot (const SCoord &ms, DXSpot *dxs, LatLong *ll)
     return (false);
 }
 
-/* log the given cluster error message
- * N.B. we assume trailing \n and remove any \a characters
+/* log the given cluster error message.
  */
 void dxcLog (const char *fmt, ...)
 {
     // format
-    char msg[400];
+    char msg[512];
     va_list ap;
     va_start (ap, fmt);
-    (void) vsnprintf (msg, sizeof(msg)-1, fmt, ap); // allow for adding \n
+    (void) vsnprintf (msg, sizeof(msg), fmt, ap);
     va_end (ap);
 
-    // remove all \a
-    char *bell;
-    while ((bell = strchr (msg, '\a')) != NULL)
+    // we add our own line ending
+    chompString (msg);
+
+    // and remove all beeping \a
+    for (char *bell = msg; (bell = strchr (bell, '\a')) != NULL; bell++)
         *bell = ' ';
 
-    // insure trailing \n just to be kind
-    if (!strchr (msg, '\n'))
-        strcat (msg, "\n");
-
     // print with prefix
-    Serial.printf ("DXC: %s", msg);
+    Serial.printf ("DXC: %s\n", msg);
 }
 
 /* public interface to request sending DE location when possible (cluster need not be connected now)
@@ -1247,4 +1300,74 @@ void dxcLog (const char *fmt, ...)
 void sendDXClusterDELLGrid (void)
 {
     dxc_updateDE = true;
+}
+
+/* look through _all_ spots for the given tx_call.
+ * N.B. using just dxwl_spots won't work because that is never updated if the pane is not active.
+ */
+const DXSpot *findDXCCall (const char *call)
+{
+    // only if dxpeds wants it and we are actually running
+    if (dxpedsWatchingCluster() && isDXClusterConnected()) {
+        for (int i = 0; i < n_dxspots; i++)
+            if (strcasecmp (dxc_spots[i].tx_call, call) == 0)
+                return (&dxc_spots[i]);
+    }
+
+    return (NULL);
+}
+
+/* inject a fake DXSpot, typically from RESTful command.
+ * return true else short reason why not.
+ */
+bool injectDXClusterSpot (const char *tx_call, const char *rx_call, const char *kHz, Message &ynot)
+{
+    DXSpot fake = {};
+
+    quietStrncpy (fake.tx_call, tx_call, sizeof(fake.tx_call));
+    quietStrncpy (fake.rx_call, rx_call, sizeof(fake.rx_call));
+
+    char *endptr;
+    fake.kHz = strtod (kHz, &endptr);
+    if (fake.kHz == 0 || endptr == kHz) {
+        ynot.printf ("bogus kHz %s for %s", kHz, tx_call);
+        return (false);
+    }
+
+    if (findHamBand (fake.kHz) == HAMBAND_NONE) {
+        ynot.printf ("no band for %s %g kHz", tx_call, fake.kHz);
+        return (false);
+    }
+
+    if (!call2LL (tx_call, fake.tx_ll)) {
+        ynot.printf ("no LL for %s", tx_call);
+        return (false);
+    }
+    if (!call2LL (rx_call, fake.rx_ll)) {
+        ynot.printf ("no LL for %s", rx_call);
+        return (false);
+    }
+
+    ll2maidenhead (fake.tx_grid, fake.tx_ll);
+    ll2maidenhead (fake.rx_grid, fake.rx_ll);
+
+    if (!call2DXCC (tx_call, fake.tx_dxcc)) {
+        ynot.printf ("no DXCC for %s", tx_call);
+        return (false);
+    }
+    if (!call2DXCC (rx_call, fake.rx_dxcc)) {
+        ynot.printf ("no DXCC for %s", rx_call);
+        return (false);
+    }
+
+    quietStrncpy (fake.mode, findHamMode (fake.kHz), sizeof(fake.mode));
+
+    fake.spotted = myNow();
+
+    // inject
+    logDXSpot ("set_spot", fake);
+    addDXClusterSpot (fake, UDPSetsDX());
+
+    // ok
+    return (true);
 }

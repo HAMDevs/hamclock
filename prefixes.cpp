@@ -25,10 +25,10 @@ static int n_cty, n_malloc;                     // n entries used, n malloced
 static int cty_radix[_N_RADIX];                 // table of cty_list index from first character
 static char prev_radix;                         // used to detect change in radis index
 static time_t next_refresh;                     // time of next download
-#define MAX_CTY_AGE     (2*24*3600)             // normally update city file this often, secs
+#define MAX_CTY_AGE     (1*24*3600)             // normally update city file this often, secs
+#define MIN_CTY_SIZ     800000                  // min believable file size
 #define RETRY_DT        60                      // retry interval if trouble, secs
 #define MAX_DIST        12                      // max dist from target, degrees
-#define MIN_SZ          100000                  // min believable file size
 
 
 /* table of common prefixes and their rough center location.
@@ -675,7 +675,8 @@ static const SmallPrefix small_prefs[] = {
 
 
 /* find nearest small_prefs to the given LL, if within allowed max
- * N.B. tried cty but it has way too many weird ones, eg it finds AX? instead of VK?
+ * N.B. tried cty but it has way too many weird ones, eg it finds AX? instead of VK? and lots of
+ *   parochial US calls. Don't try it!
  */
 bool ll2Prefix (const LatLong &ll, char prefix[MAX_PREF_LEN])
 {
@@ -709,10 +710,17 @@ bool ll2Prefix (const LatLong &ll, char prefix[MAX_PREF_LEN])
 
 /* split a call into home and dx portions.
  * if nothing looks like a dx portion then copy call to both.
- * N.B. we assume call has already been cleaned with strtrim() and strtoupper()
+ * N.B. we assume call has already been cleaned with strTrimAll() and strtoupper()
  */
-void splitCallSign (const char *call, char home_call[NV_CALLSIGN_LEN], char dx_call[NV_CALLSIGN_LEN])
+void splitCallSign (const char *raw_call, char home_call[NV_CALLSIGN_LEN], char dx_call[NV_CALLSIGN_LEN])
 {
+    // work with copy so we can remove any trailing -# from RBN
+    char call[NV_CALLSIGN_LEN];
+    quietStrncpy (call, raw_call, sizeof(call));
+    char *dash_pound = strstr (call, "-#");
+    if (dash_pound)
+        *dash_pound = '\0';
+
     // split at slash, if any
     const char *slash = strchr (call, '/');
 
@@ -731,7 +739,7 @@ void splitCallSign (const char *call, char home_call[NV_CALLSIGN_LEN], char dx_c
 
         if (r_len <= 1 || !strcmp(right,"MM") || !strcmp(right,"AM")
                        || (r_len > 2 && (int)strcspn(right,"0123456789") == r_len)      // 3+ all alpha
-                       || (int)strspn(right,"0123456789") == r_len) {                   // 2+ all digit
+                       || (int)strspn(right,"0123456789") > 1) {                        // 2+ leading digits
 
             // disregard suspicious right side
             snprintf (home_call, NV_CALLSIGN_LEN, "%.*s", l_len, left);
@@ -859,7 +867,7 @@ static bool loadCtyFile(void)
         return (cty_list != NULL);
 
     // open cached file
-    FILE *fp = openCachedFile (cty_fn, cty_page, MAX_CTY_AGE, MIN_SZ);
+    FILE *fp = openCachedFile (cty_fn, cty_page, MAX_CTY_AGE, MIN_CTY_SIZ);
     if (!fp) {
         next_refresh = myNow() + RETRY_DT;
         return (false);
@@ -869,9 +877,7 @@ static bool loadCtyFile(void)
     initCty();
     char line[100];
     while (fgets (line, sizeof(line), fp)) {
-        char *nl = strchr (line, '\n');
-        if (nl)
-            *nl = '\0';
+        chompString (line);
         addCtyLine (line);
     }
 
@@ -894,19 +900,18 @@ static const CtyLoc *searchCty (const char *prefix)
     int radix_index = prefix[0] - '0';
     if (radix_index >= 0 && radix_index < _N_RADIX) {
         int start = cty_radix[radix_index];
-        int len_match = 0;
-        // printf ("********* %c start %d .. ", prefix[0], start);
-        for (int i = start; i < n_cty; i++) {
+        int len_match = 0;                              // find longest match
+        for (int i = start; i < n_cty; i++) {           // start at this radix, go to end or next radix
             const CtyLoc *cp = &cty_list[i];
-            if (cp->call[0] != prefix[0]) {
-                // printf ("%d\n", i);
-                break;
-            }
+            if (cp->call[0] != prefix[0])
+                break;                                  // end of this radix
             if (strncmp (cp->call, prefix, cp->call_len) == 0) {
                 int cc_len = strlen(cp->call);
                 if (cc_len > len_match) {
                     len_match = cc_len;
                     candidate = cp;
+                    if (debugLevel (DEBUG_CTY, 1))
+                        Serial.printf ("CTY: match for %s now %s length %d\n", prefix, cp->call, len_match);
                 }
             }
         }
@@ -914,6 +919,7 @@ static const CtyLoc *searchCty (const char *prefix)
 
     return (candidate);
 }
+
 
 /* given a call sign or prefix find its lat/long by querying the cty table.
  * return whether successful.
@@ -940,7 +946,7 @@ bool call2LL (const char *call, LatLong &ll)
     if (candidate) {
         ll.lat_d = candidate->lat_d;
         ll.lng_d = candidate->lng_d;
-        normalizeLL (ll);
+        ll.normalize();
         return (true);
     } else {
         // darn

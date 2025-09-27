@@ -47,14 +47,15 @@
 
 
 // full res app, map, moon and running man sizes
+// N.B. RUNNER sizes must match runner.pl
 #if defined(_CLOCK_1600x960)
 
 #define HC_MAP_W (660*2)
 #define HC_MAP_H (330*2)
 #define HC_MOON_W (148*2)
 #define HC_MOON_H (148*2)
-#define HC_RUNNER_W (13*2)
-#define HC_RUNNER_H (20*2)
+#define HC_RUNNER_W (11*2)
+#define HC_RUNNER_H (13*2)
 #define BUILD_W 1600
 #define BUILD_H 960
 
@@ -64,8 +65,8 @@
 #define HC_MAP_H (330*3)
 #define HC_MOON_W (148*3)
 #define HC_MOON_H (148*3)
-#define HC_RUNNER_W (13*3)
-#define HC_RUNNER_H (20*3)
+#define HC_RUNNER_W (11*3)
+#define HC_RUNNER_H (13*3)
 #define BUILD_W 2400
 #define BUILD_H 1440
 
@@ -75,8 +76,8 @@
 #define HC_MAP_H (330*4)
 #define HC_MOON_W (148*4)
 #define HC_MOON_H (148*4)
-#define HC_RUNNER_W (13*4)
-#define HC_RUNNER_H (20*4)
+#define HC_RUNNER_W (11*4)
+#define HC_RUNNER_H (13*4)
 #define BUILD_W 3200
 #define BUILD_H 1920
 
@@ -86,8 +87,8 @@
 #define HC_MAP_H 330
 #define HC_MOON_W 148
 #define HC_MOON_H 148
-#define HC_RUNNER_W 13
-#define HC_RUNNER_H 20
+#define HC_RUNNER_W 11
+#define HC_RUNNER_H 13
 #define BUILD_W 800
 #define BUILD_H 480
 
@@ -276,6 +277,47 @@ class StackMalloc
 };
 
 
+/* handy class for capturing brief messages, typically failures
+ * N.B. any trailing newlines are removed.
+ */
+class Message
+{
+    public:
+
+        Message(void) {
+            msg[0] = '\0';
+            msg_len = 0;
+        }
+
+        void printf (const char *fmt, ...) {
+            va_list ap;
+            va_start(ap, fmt);
+            msg_len = vsnprintf (msg, sizeof(msg), fmt, ap);
+            va_end(ap);
+            noNL();
+        }
+
+        const char *get(void) {
+            return (msg);
+        }
+
+        void set (const char *str) {
+            msg_len = snprintf (msg, sizeof(msg), "%s", str);
+            noNL();
+        }
+
+    private:
+
+        char msg[100];
+        size_t msg_len;
+
+        void noNL() {
+            if (msg_len > 0 && msg[msg_len-1] == '\n')
+                msg[--msg_len] = '\0';
+        }
+};
+
+
 // handy unit conversions
 #define FAH2CEN(f)      ((5.0F/9.0F)*((f) - 32.0F))
 #define CEN2FAH(c)      ((9.0F/5.0F)*(c) + 32.0F)
@@ -361,7 +403,7 @@ typedef enum {
     NV_WIFI_SSID,               // WIFI SSID
     NV_WIFI_PASSWD_OLD,         // deprecated
     NV_CALLSIGN,                // call 
-    NV_SATNAME,                 // satellite name with underscore for each space
+    NV_SAT1NAME,                // satellite 1 name with underscore for each space
     NV_DE_SRSS,                 // whether DE pane shows sun times 0=until or 1=at
 
     // 40
@@ -402,8 +444,8 @@ typedef enum {
     // 65
     NV_NTPHOST_OLD,             // deprecated in 4.07
     NV_GPIOOK,                  // whether ok to use GPIO pins
-    NV_SATPATHCOLOR,            // satellite path color as RGB 565
-    NV_SATFOOTCOLOR,            // satellite footprint color as RGB 565
+    NV_SAT1COLOR,               // satellite 1 color as RGB 565
+    NV_SAT2COLOR,               // satellite 2 color as RGB 565
     NV_X11FLAGS,                // set if want full screen
 
     // 70
@@ -495,7 +537,7 @@ typedef enum {
     NV_ONTASSOTA_OLD,           // SOTA sort, deprecated at 4.09
     NV_BRB_ROTSET,              // Beacon box mode bit mask
     NV_ROTCOLOR,                // rotator map color
-    NV_CONTESTS,                // bit 1 to show date, bit use DE timezone
+    NV_CONTESTS,                // bit 1 to show date, bit 2 use DE timezone
 
     // 135
     NV_BCTOA,                   // VOACAP take off angle, degs
@@ -633,6 +675,15 @@ typedef enum {
     // 230
     NV_UDPSETSDX,               // whether a new UDP packet sets DX
     NV_SPCWXCHOICE,             // bit mask of NCDXF box space wx stats
+    NV_DXPEDS,                  // bit mask of menu options
+    NV_UDPSPOTS,                // whether to allow UDP with rx_call other than our call
+    NV_AUTOUPGRADE,             // local hour to upgrade, else -1
+
+    // 235
+    NV_MAXTLEAGE,               // max allowed tle age, days
+    NV_MINLBLDIST,              // minimum labeling distance
+    NV_SAT2NAME,                // satellite 2 name with underscore for each space
+    NV_PSK_SHOWPATH,            // whether Live Spots show paths
 
     NV_N
 
@@ -644,8 +695,8 @@ typedef enum {
 typedef enum {
     SHORTPATH_CSPR,
     LONGPATH_CSPR,
-    SATPATH_CSPR,
-    SATFOOT_CSPR,
+    SAT1_CSPR,
+    SAT2_CSPR,
     GRID_CSPR,
     ROTATOR_CSPR,
     // N.B. see loadPSKColorTable()
@@ -696,6 +747,8 @@ typedef enum {
     X(PLOT_CH_ONTA,         "On_The_Air")       \
     X(PLOT_CH_ADIF,         "ADIF")             \
     X(PLOT_CH_AURORA,       "Aurora")           \
+    X(PLOT_CH_DXPEDS,       "DXPeditions")      \
+    X(PLOT_CH_DST,          "Disturbance")
 
 #define X(a,b)  a,              // expands PLOTNAMES to each enum and comma
 typedef enum {
@@ -732,11 +785,75 @@ typedef struct {
     uint16_t r;
 } SCircle;
 
-// map lat, lng, + radians N and E
-typedef struct {
-    float lat, lng;                     // radians north, east
-    float lat_d, lng_d;                 // degrees +N +E
-} LatLong;
+/* capture lat, lng with some handy related tools.
+ *
+ * only thing I don't like about this is that the need to set the unit vector prevents using const LatLong
+ * when the intent is to promise not to change location.
+ */
+class LatLong
+{
+    public:
+
+        LatLong(void) {
+            lat_set = lng_set = -9.75e10;               // any unlikely value
+            lat = lat_d = lng = lng_d = 0;              // just to be nice
+        }
+
+        LatLong (float latitude_d, float longitude_d) : LatLong() {
+            lat_d = latitude_d;
+            lng_d = longitude_d;
+            normalize();
+        }
+
+        /* direct access -- too late for setters/getters -- that's why we need lat/lng_set
+         */
+        float lat, lat_d;                               // rads and degrees N
+        float lng, lng_d;                               // rads and degrees E
+
+        /* great circle distance between us and ll in rads; mult by ERAD_M to get miles
+         */
+        float GSD (LatLong &ll) {
+            setXYZ();
+            ll.setXYZ();
+            float dx = x - ll.x;
+            float dy = y - ll.y;
+            float dz = z - ll.z;
+            float chord = sqrtf (dx*dx + dy*dy + dz*dz);
+            return (2 * asinf (chord/2));               // convert chord to great circle
+        }
+
+        /* given the _d degree members:
+         *   clamp lat to [-90,90];
+         *   modulo lng to [-180,180).
+         * then fill in the radian members and set up the unit vector too.
+         */
+        void normalize (void) {
+            lat_d = fmaxf(fminf(lat_d,90),-90);         // clamp lat
+            lat = deg2rad(lat_d);
+            lng_d = fmodf(lng_d+(2*360+180),360)-180;   // wrap lng
+            lng = deg2rad(lng_d);
+            setXYZ();
+        }
+
+
+    private:
+
+        // insure vector on unit sphere at lat/lng is ready
+        void setXYZ(void) {
+            if (lat_set != lat || lng_set != lng) {
+                float clat = cosf (lat);
+                x = clat * cosf (lng);
+                y = clat * sinf (lng);
+                z = sinf (lat);
+                lat_set = lat;
+                lng_set = lng;
+            }
+        }
+
+        float lat_set, lng_set;                 // xyz valid iff these match the public values
+        float x, y, z;                          // location on unit sphere
+};
+
 
 
 // timezone info
@@ -870,7 +987,7 @@ typedef enum {
 extern const char *map_projnames[MAPP_N];   // projection names
 
 #define AZIM1_ZOOM       1.1F           // horizon will be 180/AZIM1_ZOOM degrees from DE
-#define AZIM1_FISHEYE    1.15F          // center zoom -- 1 is natural
+#define AZIM1_FISHEYE    2.0F          // center zoom -- 1 is natural
 
 // map grid options
 typedef enum {
@@ -952,8 +1069,8 @@ typedef struct {
 // DXSpot used in several places
 #define MAX_PREF_LEN            6       // maximumm prefix length, including EOS
 #define MAX_SPOTCALL_LEN        12      // including \0
+#define MAX_SPOTMODE_LEN        8       // including \0
 #define MAX_SPOTGRID_LEN        MAID_CHARLEN
-#define MAX_SPOTMODE_LEN        8
 typedef struct {
 
     // adif:           "my_*" fields are considered RX
@@ -989,7 +1106,7 @@ extern void drawTZ (TZInfo &tzi);
 extern bool inBox (const SCoord &s, const SBox &b);
 extern bool inCircle (const SCoord &s, const SCircle &c);
 extern bool boxesOverlap (const SBox &b1, const SBox &b2);
-extern void doReboot(bool minus_k);
+extern void doReboot (bool minus_K, bool minus_0);
 extern void printFreeHeap (const __FlashStringHelper *label);
 extern void getWorstMem (int *heap, int *stack);
 extern void resetWatchdog(void);
@@ -1004,7 +1121,6 @@ extern void setScreenLock (bool on);
 extern void newDE (LatLong &ll, const char grid[MAID_CHARLEN]);
 extern void newDX (LatLong &ll, const char grid[MAID_CHARLEN], const char *override_prefix);
 extern void drawDXPath(void);
-extern void normalizeLL (LatLong &ll);
 extern bool screenIsLocked(void);
 extern time_t getUptime (uint16_t *days, uint8_t *hrs, uint8_t *mins, uint8_t *secs);
 extern void eraseScreen(void);
@@ -1013,13 +1129,15 @@ extern void drawMapTag (const char *tag, const SBox &box, uint16_t txt_color = R
         uint16_t bg_color = RA8875_BLACK);
 extern void setDXPrefixOverride (char p[MAX_PREF_LEN]);
 extern bool getDXPrefix (char p[MAX_PREF_LEN]);
-extern void drawScreenLock(void);
+extern void drawDemoRunner(void);
 extern void fillSBox (const SBox &box, uint16_t color);
 extern void drawSBox (const SBox &box, uint16_t color);
 extern void shadowString (const char *str, bool shadow, uint16_t color, uint16_t x0, uint16_t y0);
 extern bool overMapScale (const SCoord &s);
 extern uint16_t getGoodTextColor (uint16_t bg_c);
 extern void drawDEFormatMenu(void);
+extern bool postDiags (void);
+
 
 
 #if defined(__GNUC__)
@@ -1086,7 +1204,7 @@ extern bool recalBMEPres (BMEIndex device, float new_corr);
  */
 
 extern bool newVersionIsAvailable (char *nv, uint16_t nvl);
-extern bool askOTAupdate(char *ver);
+extern bool askOTAupdate(char *new_ver, bool show_pending, bool def_yes);
 extern void doOTAupdate(const char *ver);
 
 
@@ -1103,7 +1221,6 @@ extern void doOTAupdate(const char *ver);
  */
 
 
-
 extern bool from_set_adif;
 extern void updateADIF (const SBox &box, bool fresh);
 extern bool checkADIFTouch (const SCoord &s, const SBox &box);
@@ -1111,10 +1228,12 @@ extern void drawADIFSpotsOnMap (void);
 extern void loadADIFFile (GenReader &gr, int &n_good, int &n_bad);
 extern void freshenADIFFile (void);
 extern void drawADIFPane (const SBox &box, const char *filename);
-extern bool getClosestADIFSpot (const LatLong &ll, DXSpot *sp, LatLong *llp);
-extern bool checkADIFFilename (const char *fn, char *ynot, size_t n_ynot);
+extern bool getClosestADIFSpot (LatLong &ll, DXSpot *sp, LatLong *llp);
+extern bool checkADIFFilename (const char *fn, Message &ynot);
 extern bool getADIFPaneSpot (const SCoord &ms, DXSpot *dxs, LatLong *ll);
 extern bool onADIFList (const DXSpot &spot, bool chk_dxcc, bool chk_grid, bool chk_pref, bool chk_band);
+
+
 
 
 
@@ -1179,21 +1298,29 @@ extern void getLunarRS (const time_t t0, const LatLong &ll, time_t *riset, time_
  *
  */
 
+
+/* consolidated list of supported bands
+ */
+#define SUPPORTED_BANDS                                 \
+    X(HAMBAND_160M, 160, "160",  90, BAND160_CSPR)      \
+    X(HAMBAND_80M,   80,  "80",  82, BAND80_CSPR)       \
+    X(HAMBAND_60M,   60,  "60",  77, BAND60_CSPR)       \
+    X(HAMBAND_40M,   40,  "40",  70, BAND40_CSPR)       \
+    X(HAMBAND_30M,   30,  "30",  62, BAND30_CSPR)       \
+    X(HAMBAND_20M,   20,  "20",  51, BAND20_CSPR)       \
+    X(HAMBAND_17M,   17,  "17",  43, BAND17_CSPR)       \
+    X(HAMBAND_15M,   15,  "15",  34, BAND15_CSPR)       \
+    X(HAMBAND_12M,   12,  "12",  25, BAND12_CSPR)       \
+    X(HAMBAND_10M,   10,  "10",  12, BAND10_CSPR)       \
+    X(HAMBAND_6M,     6,   "6",   4, BAND6_CSPR)        \
+    X(HAMBAND_2M,     2,   "2",   0, BAND2_CSPR)
+
+#define X(a,b,c,d,e) a,                         // expands SUPPORTED_BANDS to each enum and comma
 typedef enum {
-    HAMBAND_160M,
-    HAMBAND_80M,
-    HAMBAND_60M,
-    HAMBAND_40M,
-    HAMBAND_30M,
-    HAMBAND_20M,
-    HAMBAND_17M,
-    HAMBAND_15M,
-    HAMBAND_12M,
-    HAMBAND_10M,
-    HAMBAND_6M,
-    HAMBAND_2M,
+    SUPPORTED_BANDS
     HAMBAND_N
 } HamBandSetting;
+#undef X
 
 #define HAMBAND_NONE HAMBAND_N                  // handy impossible alias
 
@@ -1203,6 +1330,8 @@ extern HamBandSetting findHamBand (int meters);
 extern ColorSelection findColSel (HamBandSetting h);
 extern const char *findBandName (HamBandSetting h);
 extern bool isValidSubBand (const char *mode);
+extern const char *findHamMode (float kHz);
+
 
 
 
@@ -1216,32 +1345,47 @@ extern bool isValidSubBand (const char *mode);
  *
  */
 
-#define BLINKER_OFF_HZ  (-1)    // special hz to mean constant off
-#define BLINKER_ON_HZ   0       // speacial hz to mean constant on
+// special rate cookies
+#define BLINKER_OFF     (-10)           // special hz to mean constant off
+#define BLINKER_ON      (-11)           // special hz to mean constant on, 0 ok since rate can not be zero
+#define BLINKER_UNKNOWN (-12)           // special hz to mean unknown state
 
-typedef struct {
-    int pin;                    // pin number
-    int hz;                     // blink rate or one of BLINKER_*
-    bool on_is_low;             // whether "on" means drive LOW
-    bool started;               // set when an attempt was made to start the service
-    bool disable;               // set to stop the thread
-} ThreadBlinker;
 
-extern void startBinkerThread (volatile ThreadBlinker &tb, int pin, bool on_is_low);
-extern void setBlinkerRate (volatile ThreadBlinker &tb, int hz);
-extern void disableBlinker (volatile ThreadBlinker &tb);
+extern void startBinkerThread (int pin, bool on_is_low);
+extern void setBlinkerRate (int pin, int hz);
+extern void disableBlinker (int pin);
 
-typedef struct {
-    int pin;                    // pin number
-    int hz;                     // blink rate or one of BLINKER_*
-    bool started;               // set when an attempt was made to start the service
-    bool disable;               // set to stop the thread
-    bool value;                 // latest value
-} MCPPoller;
+extern void startMCPPoller (int pin);
+extern void disableMCPPoller (int pin);
+extern bool readMCPPoller (int pin);
+extern bool setUserGPIO (int pin, int hz, Message &ynot);
+extern bool getUserGPIO (int pin, bool latched, bool &state, Message &ynot);
 
-extern void startMCPPoller (volatile MCPPoller &mp, int pin, int hz);
-extern void disableMCPPoller (volatile MCPPoller &mp);
-extern bool readMCPPoller (volatile const MCPPoller &mp);
+
+
+
+
+
+/*********************************************************************************************
+ *
+ * bmp.cpp
+ *
+ */
+
+// means by which to fit an arbitrary image size into SBox
+typedef enum {
+    FIT_CROP,                   // crop center, no resizing
+    FIT_RESIZE,                 // resize to fit
+    FIT_FILL,                   // stretch to fill
+} ImageRefit;
+
+extern bool createBMP565Header (uint8_t *&hdr, int &hdr_len, int &file_bytes, int img_w, int img_h);
+extern bool readBMPHeader (GenReader &gr, int &img_w, int &img_h, int &img_bpp, int &img_pad, Message &ynot);
+extern bool readBMPImage (GenReader &gr, const SBox &box, uint16_t *&box_565, ImageRefit fit, Message &ynot);
+extern bool writeBMP565File (const char *filename, uint16_t *&pix_565, int img_w, int img_h, Message &ynot);
+
+
+
 
 
 
@@ -1264,7 +1408,7 @@ extern bool getDisplayInfo (uint16_t &percent, uint16_t &idle_min, uint16_t &idl
 extern bool brDimmableOk(void);
 extern bool brOnOffOk(void);
 extern bool found_phot, found_ltr;
-extern void doNCDXFBoxTouch (const SCoord &s);
+extern void doNCDXFBoxTouch (TouchType tt, const SCoord &s);
 
 
 
@@ -1273,8 +1417,13 @@ extern void doNCDXFBoxTouch (const SCoord &s);
  * cachefile.cpp
  *
  */
+
+// special cleanCache ages
+#define CACHE_FOREVER 0                         // never remove matching files
+#define CACHE_NONE    1                         // remove all files older than 1 second
+
 extern FILE *openCachedFile (const char *fn, const char *url, int max_age, int min_size);
-extern void cleanCache (const char *contains, int max_age);
+extern bool cleanCache (const char *contains, int max_age);
 
 
 
@@ -1393,19 +1542,9 @@ extern void runConfigManagement(void);
 
 #define CONTESTS_INTERVAL (2)                   // pane update interval, secs
 
-typedef struct {
-    time_t start_t;                             // contest start time, always UTC
-    time_t end_t;                               // contest end time, always UTC
-    char *date_str;                             // malloced date string as user wants to see it
-    char *title;                                // malloced title
-    char *url;                                  // malloced web page URL
-} ContestEntry;
-
 extern bool updateContests (const SBox &box, bool fresh);
 extern bool checkContestsTouch (const SCoord &s, const SBox &box);
-extern int getContests (const char **credp, const ContestEntry **cepp);
-extern void scrubContestTitleLine (char *line, const SBox &box);
-extern const char* getAlarmedContestTitle (time_t t);
+extern int getContests (char **&titles, char **&dates);
 
 
 
@@ -1477,9 +1616,13 @@ extern bool getDXClusterSpots (DXSpot **spp, uint8_t *nspotsp);
 extern void drawDXClusterSpotsOnMap (void);
 extern bool isDXClusterConnected(void);
 extern void sendDXClusterDELLGrid(void);
-extern bool getClosestDXCluster (const LatLong &ll, DXSpot *sp, LatLong *llp);
+extern bool getClosestDXCluster (LatLong &ll, DXSpot *sp, LatLong *llp);
 extern bool getDXCPaneSpot (const SCoord &ms, DXSpot *dxs, LatLong *ll);
-extern void cleanDXCluster(void);
+extern bool connectDXCluster (void);
+extern const DXSpot *findDXCCall (const char *call);
+extern bool injectDXClusterSpot (const char *tx_call, const char *rx_call, const char *kHz, Message &ynot);
+
+
 
 #if defined(__GNUC__)
 extern void dxcLog (const char *fmt, ...) __attribute__ ((format (__printf__, 1, 2)));
@@ -1491,7 +1634,64 @@ extern void dxcLog (const char *fmt, ...);
 
 
 
+/*********************************************************************************************
+ *
+ * dxpeds.cpp
+ *
+ */
 
+#define DXPEDS_INTERVAL (2)                     // pane update interval, secs
+
+// info about one DX expedition. must be global for drawMouseLoc()
+typedef struct {
+    time_t start_t;                             // contest start time, always UTC
+    time_t end_t;                               // contest end time, always UTC
+    char *date_str;                             // malloced string describing expedition period
+    char *title;                                // malloced string describing expedition
+    char *call;                                 // malloc call sign
+    char *loc;                                  // malloc location description
+    char *url;                                  // malloced web page URL
+    bool was_active;                            // set once now > start_t
+    LatLong ll;                                 // location derived from call
+    int dxcc;                                   // DXCC
+    char prefix[MAX_PREF_LEN];                  // call's prefix
+} DXPedEntry;
+
+// info returned from findDXPedsWorked()
+typedef struct {
+    HamBandSetting hb;
+    char mode[MAX_SPOTMODE_LEN];
+} DXPedsWorked;
+
+extern bool updateDXPeds (const SBox &box, bool fresh);
+extern bool checkDXPedsTouch (const SCoord &s, const SBox &box);
+extern int getDXPeds (char **&titles, char **&dates);
+extern void drawDXPedsOnMap (void);
+extern bool getPaneDXPed (const SCoord &ms, DXPedEntry *&dxp);
+extern bool getClosestDXPed (LatLong &ll, DXPedEntry *&dxp);
+extern void tellDXPedsSpotChanged (void);
+extern void addDXPedsWorked (const DXSpot &s);
+extern void resetDXPedsWorked (void);
+extern int findDXPedsWorked (const DXPedEntry *dxp, DXPedsWorked *&worked);
+extern bool findDXPedsCall (const DXSpot *sp);
+extern bool dxpedsWatchingCluster(void);
+
+
+
+
+
+
+/*********************************************************************************************
+ *
+ * dxpeds_hide.cpp
+ *
+ */
+
+extern bool isDXPedsHidden (const char *line);
+extern bool isDXPedsHidden (const DXPedEntry *dxp);
+extern int nDXPedsHidden (void);
+extern void addDXPedsHidden (const DXPedEntry *dxp);
+extern void rmDXPedsHidden (const DXPedEntry *dxp);
 
 
 
@@ -1542,6 +1742,8 @@ extern uint8_t show_lp;                 // show prop long path, else short path
 #define DE_R 6                          // radius of DE marker   (erases better if even)
 #define DEAP_R 6                        // radius of DE antipodal marker (erases better if even)
 #define DE_COLOR  RGB565(255,125,0)     // orange
+
+extern uint16_t EARTH_GRIDC, EARTH_GRIDC00;
 
 extern SCircle de_c;
 extern LatLong de_ll;
@@ -1635,12 +1837,12 @@ extern bool checkSatMapTouch (const SCoord &s);
 extern bool checkSatNameTouch (const SCoord &s);
 extern void drawSatPass(void);
 extern bool setNewSatCircumstance (void);
-extern void drawSatNameOnRow(uint16_t y);
+extern void drawSatName(void);
 extern void drawOneTimeDX(void);
 extern void drawOneTimeDE(void);
 extern bool setSatFromName (const char *new_name);
 extern bool setSatFromTLE (const char *name, const char *t1, const char *t2);
-extern bool initSatSelection(void);
+extern bool initSat(void);
 extern bool getSatNow (SatNow &satnow);
 extern bool getSatCir (Observer *snow_obs, time_t t0, SatNow &sat_at_t0);
 extern bool isNewPass(void);
@@ -1685,16 +1887,17 @@ extern void writeFavicon (FILE *fp);
  */
 
 
+typedef unsigned long long DSZ_t;               // really really paranoid size type
 typedef struct {
     char name[50];      // name with EOS
     char date[30];      // ISO 8601 date with EOS
     time_t t0;          // unix time
-    long len;           // n bytes
+    DSZ_t len;          // n bytes
 } FS_Info;
 
-extern FS_Info *getConfigDirInfo (int *n_info, char **fs_name, long long *fs_size, long long *fs_used);
-
-extern void checkFSFull(void);
+extern FS_Info *getConfigDirInfo (int *n_info, char **fs_name, DSZ_t *fs_size, DSZ_t *fs_used);
+extern bool getFSSize (DSZ_t &cap, DSZ_t &used);
+extern bool checkFSFull (bool &really);
 
 
 
@@ -1714,7 +1917,7 @@ extern void stopGimbalNow(void);
 extern void closeGimbal(void);
 extern bool getGimbalState (bool &connected, bool &vis_now, bool &has_el, bool &is_stop, bool &is_auto,
     float &az, float &el);
-extern bool commandRotator (const char *new_state, const char *new_az, const char *new_el, char ynot[]);
+extern bool commandRotator (const char *new_state, const char *new_az, const char *new_el, Message &ynot);
 
 
 
@@ -1745,6 +1948,18 @@ extern time_t crackISO8601 (const char *iso);
  */
 
 extern void plotGrayline(void);
+
+
+
+
+/*********************************************************************************************
+ *
+ * infobox.cpp
+ *
+ */
+
+extern void drawInfoBox(void);
+
 
 
 
@@ -1853,6 +2068,7 @@ typedef enum {
 #define PROPBAND_NONE           PROPBAND_N      // handy alias for none
 
 // CoreMaps enum and corresponding CoreMapInfo
+// N.B. add only to the end of this table to preserve prior eeprom settings
 #define COREMAPS                                                                        \
     X(CM_COUNTRIES, 7*SECSPERDAY,       "Countries", PROPBAND_NONE, false, false)       \
     X(CM_TERRAIN,   7*SECSPERDAY,       "Terrain",   PROPBAND_NONE, false, false)       \
@@ -1862,7 +2078,9 @@ typedef enum {
     X(CM_AURORA,    AURORA_INTERVAL,    "Aurora",    PROPBAND_NONE, false, false)       \
     X(CM_WX,        DXWX_INTERVAL,      "Weather",   PROPBAND_NONE, false, false)       \
     X(CM_PMTOA,     BC_INTERVAL,        "TOA",       PROPBAND_NONE, false, false)       \
-    X(CM_PMREL,     BC_INTERVAL,        "REL",       PROPBAND_NONE, false, false)
+    X(CM_PMREL,     BC_INTERVAL,        "REL",       PROPBAND_NONE, false, false)       \
+    X(CM_CLOUDS,    CLOUDS_INTERVAL,    "Clouds",    PROPBAND_NONE, false, false)       \
+    X(CM_USER,      CACHE_FOREVER,      "User",      PROPBAND_NONE, false, false)
 
 #define X(a,b,c,d,e,f)  a,                      // expands COREMAPS to each enum followed by comma
 typedef enum {
@@ -1874,11 +2092,12 @@ typedef enum {
 #define CM_NONE CM_N                            // handy alias meaning none active
 
 // macro to test whether the given core map style is just a file (not an active query)
-#define CM_ISFILE(cm)     ((cm) == CM_COUNTRIES || (cm) == CM_TERRAIN || (cm) == CM_DRAP \
-                            || (cm) == CM_AURORA || (cm) == CM_WX || (cm) == CM_MUF_RT)
+#define CM_ISFILE(cm)     ((cm) == CM_COUNTRIES || (cm) == CM_TERRAIN || (cm) == CM_DRAP || \
+                           (cm) == CM_AURORA    || (cm) == CM_WX      || (cm) == CM_MUF_RT || \
+                           (cm) == CM_CLOUDS    || (cm) == CM_USER)
 
 typedef struct {
-    int maxage;                                 // cache file max age, seconds
+    int max_age;                                // refresh interval, secs
     const char *name;                           // style name
     PropMapBand band;                           // band iff CM_PMTOA or CM_PMREL else CM_NONE
     bool saw_hi, saw_lo;                        // for automap hysteresis control
@@ -1899,6 +2118,10 @@ extern const char *getCoreMapStyle (CoreMaps cm, char s[NV_COREMAPSTYLE_LEN]);
 extern void drawMapScale(void);
 extern bool mapScaleIsUp(void);
 extern void insureCoreMap(void);
+extern bool installWebMapImages (WiFiClient &client, long con_length, ImageRefit fit, Message &ynot);
+extern void rmWebMapImages (void);
+extern bool allWebMapImagesOk(void);
+
 
 
 extern uint16_t map_rotset;                     // maps in rotation, must include core_map
@@ -1923,7 +2146,8 @@ extern void mapMsg (uint32_t dwell_ms, const char *fmt, ...);
 
 
 extern bool zinfWiFiFILE (WiFiClient &in_client, int in_n, FILE *out_fp);
-
+extern FILE *fopenOurs (const char *filename, const char *how);
+extern void unlinkOurs (const char *filename);
 
 
 
@@ -1952,8 +2176,8 @@ typedef struct _menu_text {
     bool to_upper;              // whether to always shift entries to upper case
     unsigned c_pos;             // text[] cursor position index
     unsigned w_pos;             // text[] left window position index
-    bool (*text_fp)(struct _menu_text *, char ynot[], size_t n_ynot);   // call to check text, unless NULL
-    void (*label_fp)(struct _menu_text *);                              // call to affect label, unless NULL
+    bool (*text_fp)(struct _menu_text *, Message &ynot);        // call to check text, unless NULL
+    void (*label_fp)(struct _menu_text *);                      // call to affect label, unless NULL
 } MenuText;
 
 typedef enum {
@@ -2017,8 +2241,9 @@ typedef struct {
     UI_UFRet fp_true;           // whether fp returned true, or UF_UNUSED
     uint32_t to_ms;             // timeout, msec, or UI_NOTIMEOUT
     UI_UFClock update_clocks;   // whether to update clocks while waiting
-    SCoord &tap;                // tapped location unless ..
-    char &kb_char;              // keyboard input char code or CHAR_NONE if tap
+    SCoord tap;                 // tapped location and ..
+    TouchType tt;               // what type of touch, if any or
+    char kb_char;               // keyboard input char code or CHAR_NONE if tap
     bool kb_ctrl, kb_shift;     // whether kb_char was accommpanied by modifier keys
 } UserInput;
 
@@ -2076,7 +2301,7 @@ extern void drawNCDXFStats (uint16_t color,
 extern bool getNMEALatLong(LatLong &ll);
 extern time_t getNMEAUTC(void);
 extern void updateNMEALoc(void);
-extern bool checkNMEAFilename (const char *fn, char *ynot, size_t n_ynot);
+extern bool checkNMEAFilename (const char *fn, Message &ynot);
 
 
 
@@ -2129,20 +2354,22 @@ extern bool checkNMEAFilename (const char *fn, char *ynot, size_t n_ynot);
 // accessor functions
 extern void NVWriteFloat (NV_Name e, float f);
 extern void NVWriteUInt32 (NV_Name e, uint32_t u);
-extern void NVWriteInt32 (NV_Name e, int32_t u);
+extern void NVWriteInt32 (NV_Name e, int32_t i);
 extern void NVWriteUInt16 (NV_Name e, uint16_t u);
-extern void NVWriteInt16 (NV_Name e, int16_t u);
+extern void NVWriteInt16 (NV_Name e, int16_t i);
 extern void NVWriteUInt8 (NV_Name e, uint8_t u);
+extern void NVWriteInt8 (NV_Name e, int8_t i);
 extern void NVWriteString (NV_Name e, const char *str);
 extern void NVWriteColorTable (int tbl_AB, const uint8_t r[N_CSPR], const uint8_t g[N_CSPR],
     const uint8_t b[N_CSPR]);
 extern void NVWriteTZ (NV_Name e, const TZInfo &tz);
 extern bool NVReadFloat (NV_Name e, float *fp);
 extern bool NVReadUInt32 (NV_Name e, uint32_t *up);
-extern bool NVReadInt32 (NV_Name e, int32_t *up);
+extern bool NVReadInt32 (NV_Name e, int32_t *ip);
 extern bool NVReadUInt16 (NV_Name e, uint16_t *up);
-extern bool NVReadInt16 (NV_Name e, int16_t *up);
+extern bool NVReadInt16 (NV_Name e, int16_t *ip);
 extern bool NVReadUInt8 (NV_Name e, uint8_t *up);
+extern bool NVReadInt8 (NV_Name e, int8_t *ip);
 extern bool NVReadString (NV_Name e, char *buf);
 extern bool NVReadColorTable (int tbl_AB, uint8_t r[N_CSPR], uint8_t g[N_CSPR], uint8_t b[N_CSPR]);
 extern bool NVReadTZ (NV_Name e, TZInfo &tz);
@@ -2166,7 +2393,7 @@ extern bool updateOnTheAir (const SBox &box, bool fresh);
 extern bool checkOnTheAirTouch (const SCoord &s, const SBox &box);
 extern bool getOnTheAirSpots (DXSpot **spp, uint8_t *nspotsp);
 extern void drawOnTheAirSpotsOnMap (void);
-extern bool getClosestOnTheAirSpot (const LatLong &ll, DXSpot *sp, LatLong *llp);
+extern bool getClosestOnTheAirSpot (LatLong &ll, DXSpot *sp, LatLong *llp);
 extern bool getOnTheAirPaneSpot (const SCoord &ms, DXSpot *dxs, LatLong *ll);
 extern bool isONTARotating (void);
 
@@ -2180,11 +2407,10 @@ extern bool isONTARotating (void);
  */
 
 extern bool crackClusterSpot (char line[], DXSpot &spot);
+extern bool crackXMLSpot (const char xml[], DXSpot &spot);
+extern bool crackADIFSpot (const char adif[], DXSpot &spot);
 extern bool wsjtxIsStatusMsg (uint8_t **bpp);
 extern bool wsjtxParseStatusMsg (uint8_t *msg, DXSpot &spot);
-extern bool crackN1MMSpot (const char xml[], DXSpot &spot);
-extern bool crackDXLogSpot (const char xml[], DXSpot &spot);
-extern bool crackLog4OMSpot (const char xml[], DXSpot &spot);
 
 
 
@@ -2219,7 +2445,7 @@ typedef struct {
     time_t next_update;                                 // when next to retrieve
 } BandCdtnMatrix;
 
-extern bool install24BMP (GenReader &r, const SBox &box, char ynot[], size_t ynot_len);
+extern bool installBMPBox (GenReader &gr, const SBox &box, ImageRefit fit, Message &ynot);
 extern void plotBandConditions (const SBox &box, int busy, const BandCdtnMatrix *bmp, char *config_str);
 extern bool plotXY (const SBox &box, float x[], float y[], int nxy, const char *xlabel,
         const char *ylabel, uint16_t color, float y_min, float y_max, float big_value);
@@ -2271,7 +2497,7 @@ extern uint32_t plot_rotset[PANE_N];       // bitmask of each pane's PlotChoice 
 
 // bit mask of plot choices suitable for PANE_0
 #define PANE_0_CH_MASK          ((1<<PLOT_CH_DXCLUSTER) | (1<<PLOT_CH_CONTESTS) | (1<<PLOT_CH_ADIF) \
-                                 | (1<<PLOT_CH_ONTA))
+                                 | (1<<PLOT_CH_ONTA) | (1<<PLOT_CH_DXPEDS))
 
 // compute number of bits set in PANE_0_CH_MASK at compile time :-)
 // https://stackoverflow.com/questions/109023/count-the-number-of-set-bits-in-a-32-bit-integer
@@ -2282,12 +2508,13 @@ extern uint32_t plot_rotset[PANE_N];       // bitmask of each pane's PlotChoice 
 #define PLOT_ROTWARN_DT        4           // show rotation about to occur, secs
 
 extern void insureCountdownPaneSensible(void);
-extern bool checkPlotTouch (const SCoord &s, PlotPane pp);
+extern bool checkPlotTouch (TouchType tt, const SCoord &s, PlotPane pp);
 extern PlotPane findPaneForChoice (PlotChoice pc);
 extern PlotPane findPaneChoiceNow (PlotChoice pc);
 extern PlotChoice getNextRotationChoice (PlotPane pp, PlotChoice pc);
 extern PlotChoice getAnyAvailableChoice (void);
 extern PlotChoice getAnyAvailablePane0Choice (void);
+extern void forcePaneRotation (PlotPane pp);
 extern bool plotChoiceIsAvailable (PlotChoice ch);
 extern void logPaneRotSet (PlotPane pp, PlotChoice ch);
 extern void logBRBRotSet(void);
@@ -2319,6 +2546,7 @@ extern bool call2LL (const char *call, LatLong &ll);
 extern bool call2DXCC (const char *call, int &dxcc);
 extern void findCallPrefix (const char *call, char prefix[MAX_PREF_LEN]);
 extern void splitCallSign (const char *call, char home_call[NV_CALLSIGN_LEN], char dx_call[NV_CALLSIGN_LEN]);
+
 
 
 
@@ -2360,7 +2588,8 @@ typedef struct {
 extern uint8_t psk_mask;                // bitmask of PSKModeBits
 extern uint32_t psk_bands;              // bitmask of 1 << PSKBandSetting
 extern uint16_t psk_maxage_mins;        // max age, minutes
-extern uint8_t psk_showdist;
+extern uint8_t psk_showdist;            // show distances, else counts
+extern uint8_t psk_showpath;            // whether to draw paths
 
 extern bool updatePSKReporter (const SBox &box, bool force);
 extern bool checkPSKTouch (const SCoord &s, const SBox &box);
@@ -2374,7 +2603,7 @@ extern int getRawBandPathWidth (float kHz);
 extern int getRawBandSpotRadius (float kHz);
 extern void drawPSKPaths (void);
 extern void getPSKSpots (const DXSpot* &rp, int &n_rep);
-extern bool getClosestPSK (const LatLong &ll, DXSpot *sp, LatLong *mark_ll);
+extern bool getClosestPSK (LatLong &ll, DXSpot *sp, LatLong *mark_ll);
 extern bool getMaxDistPSK (const SCoord &ms, DXSpot *sp, LatLong *mark_ll);
 
 
@@ -2489,22 +2718,73 @@ extern void drawSatTool (void);
 
 
 
+
 /*********************************************************************************************
  *
- * scroll.cpp
+ * scrollbar.cpp
  *
  */
 
-/* info and methods to control scrolling
+/* info and methods for a vertical scroll bar
+ */
+class ScrollBar {
+
+    public:
+
+        void init (int mv, int nd, SBox &b);
+        bool checkTouch (char kb, SCoord &s);
+        int getTop(void) {return (top_vis); };
+
+    private:
+
+        int max_vis;
+        int top_vis;
+        int n_data;
+        SBox *sc_bp;                    // user's overall box
+        SBox up_b, dw_b, trough_b;      // internal control surfaces
+
+        bool okToScrollDown (void) { return (top_vis + max_vis < n_data); }
+        bool okToScrollUp (void) {return (top_vis > 0); }
+        void scrollUp();
+        void scrollDown();
+        void draw();
+
+        bool canScrollUp(void);
+        bool canScrollDw(void);
+
+        const uint16_t fg = RA8875_WHITE;
+        const uint16_t ARROW_GAP = 4;
+        const uint16_t THUMB_GAP = 2;
+};
+
+
+
+
+
+/*********************************************************************************************
+ *
+ * scrollstate.cpp
+ *
+ */
+
+/* info and methods to control scrolling with up/down buttons
  */
 class ScrollState {
 
     public:
 
-        void init (int mv, int tv, int nd) {
+        typedef enum {
+            DIR_TOPDOWN,                                // new items are added at the top
+            DIR_BOTUP,                                  // new items are added at the bottom
+            DIR_FROMSETUP,                              // as per scrollTopToBottom()
+            DIR_UNDEF                                   // no yet defined
+        } ScrollDir;
+
+        void init (int mv, int tv, int nd, ScrollDir sd) {
             max_vis = mv;
             top_vis = tv;
             n_data = nd;
+            dir = sd;
         };
 
         void drawScrollUpControl (const SBox &box, uint16_t arrow_color, uint16_t number_color) const;
@@ -2524,12 +2804,13 @@ class ScrollState {
 
         void scrollToNewest (void);
         bool findDataIndex (int display_row, int &array_index) const;
-        int getVisIndices (int &min_i, int &max_i) const;
+        int getVisDataIndices (int &min_i, int &max_i) const;
         int getDisplayRow (int array_index) const;
 
         int max_vis;        // maximum rows in the displayed list
         int top_vis;        // index into the data array being dislayed at the front of the list
         int n_data;         // the number of entries in the data array
+        ScrollDir dir = DIR_UNDEF;
 
     private:
 
@@ -2537,6 +2818,7 @@ class ScrollState {
         void moveTowardsNewer();
         int nMoreAbove (void) const;
         int nMoreBeneath (void) const;
+        bool scrollT2B(void) const;
         SBox newsym_b;
         uint16_t newsym_color;
 };
@@ -2633,7 +2915,7 @@ extern const char *getCallsign(void);
 extern bool setCallsign (const char *cs);
 extern const char *getDXClusterHost(void);
 extern int getDXClusterPort(void);
-extern bool setDXCluster (char *host, char *port_str, char ynot[]);
+extern bool setDXCluster (char *host, char *port_str, Message &ynot);
 extern bool showTempC(void);
 extern bool showATMhPa(void);
 extern bool showDistKm(void);
@@ -2693,9 +2975,12 @@ extern int getMapRotationPeriod(void);
 extern GrayDpy_t getGrayDisplay(void);
 extern bool setRadio (void);
 extern bool UDPSetsDX(void);
+extern bool useUDPSpot (const DXSpot &s);
+extern bool autoUpgrade (int &at_hour);
+extern int maxTLEAgeDays (void);
+extern float minLabelDist(void);
 
-
-
+extern void drawToolTipReminder(void);
 
 // how to display a spot after checking whether it is on a watchlist
 typedef enum {
@@ -2785,13 +3070,13 @@ extern void drawDigit (const SBox &b, int digit, uint16_t lt, uint16_t bg, uint1
 
 
 // sunspot info, new data posted daily
-#define SSN_INTERVAL            (3400)                  // polling interval, secs
+#define SSN_INTERVAL            (2400)                  // polling interval, secs
 #define SSN_COLOR               RA8875_CYAN             // plot and history color
 #define SSN_NV                  31                      // n ssn to plot, 1 per day back 30 days, including 0
 
 // solar flux info, new data posted three times a day
 #define SFLUX_NV                99                      // n solar flux values, three per day for 33 days
-#define SFLUX_INTERVAL          (3300)                  // polling interval, secs
+#define SFLUX_INTERVAL          (2300)                  // polling interval, secs
 #define SFLUX_COLOR             RA8875_GREEN            // plot and history color
 
 
@@ -2806,8 +3091,8 @@ extern void drawDigit (const SBox &b, int digit, uint16_t lt, uint16_t bg, uint1
 #define DRAP_AUTOMAP_OFF        15.0F                   // automap off threshold, MHz
 
 
-// kp historical and pnedicted info, new data posted every 3 hours
-#define KP_INTERVAL             (3500)                  // polling period, secs
+// kp historical and predicted info, new data posted every 3 hours
+#define KP_INTERVAL             (2500)                  // polling period, secs
 #define KP_COLOR                RA8875_YELLOW           // loading message text color
 #define KP_VPD                  8                       // number of values per day
 #define KP_NHD                  7                       // N historical days
@@ -2823,7 +3108,7 @@ extern void drawDigit (const SBox &b, int digit, uint16_t lt, uint16_t bg, uint1
 
 
 // space weather pane update intervals
-#define NOAASPW_INTERVAL        (3700)                  // polling interval, secs
+#define NOAASPW_INTERVAL        (2400)                  // polling interval, secs
 #define NOAASPW_COLOR           RGB565(154,205,210)     // plotting color
 
 // aurora info
@@ -2834,22 +3119,33 @@ extern void drawDigit (const SBox &b, int digit, uint16_t lt, uint16_t bg, uint1
 #define AURORA_AUTOMAP_ON       50.0F                   // automap on threshold, percent
 #define AURORA_AUTOMAP_OFF      25.0F                   // automap off threshold, percent
 
+// DST info
+#define DST_INTERVAL            (1900)                  // interval, seconds
+#define DST_COLOR               RGB565(184,134,11)      // plot color
+#define DST_NV                  (24)                    // every hour for 24 hours
+#define DST_MAXAGE              (24.0F)                 // max age to plot, hours
+
+// clouds info
+#define CLOUDS_INTERVAL         2000                    // cloud map interval, seconds
+
 
 /* consolidated space weather enum and stats. #define X to extract desired components.
  * N.B. max name chars NCDXF_B_MAXLEN-1
+ * N.B. set rank of four [0,3] then set the rest to 9.
  */
-#define SPCWX_DATA                                                     \
-    X("SSN",      SPCWX_SSN,      PLOT_CH_SSN,     0, false, 9, 1, 0)  \
-    X("X-Ray",    SPCWX_XRAY,     PLOT_CH_XRAY,    0, false, 1, 1, 0)  \
-    X("SFI",      SPCWX_FLUX,     PLOT_CH_FLUX,    0, false, 0, 1, 0)  \
-    X("Kp",       SPCWX_KP,       PLOT_CH_KP,      0, false, 2, 1, 0)  \
-    X("Sol Wind", SPCWX_SOLWIND,  PLOT_CH_SOLWIND, 0, false, 9, 1, 0)  \
-    X("DRAP",     SPCWX_DRAP,     PLOT_CH_DRAP,    0, false, 9, 1, 0)  \
-    X("Bz",       SPCWX_BZ,       PLOT_CH_BZBT,    0, false, 3, 1, 0)  \
-    X("NOAA SpW", SPCWX_NOAASPW,  PLOT_CH_NOAASPW, 0, false, 9, 1, 0)  /* value will be max noaa_sw.val[] */ \
-    X("Aurora",   SPCWX_AURORA,   PLOT_CH_AURORA,  0, false, 9, 1, 0)
+#define SPCWX_DATA                                                        \
+    X("SSN",      SPCWX_SSN,      PLOT_CH_SSN,     0, false, 9, 0, 1, 0)  \
+    X("X-Ray",    SPCWX_XRAY,     PLOT_CH_XRAY,    0, false, 1, 0, 1, 0)  \
+    X("SFI",      SPCWX_FLUX,     PLOT_CH_FLUX,    0, false, 0, 0, 1, 0)  \
+    X("Kp",       SPCWX_KP,       PLOT_CH_KP,      0, false, 2, 0, 1, 0)  \
+    X("Sol Wind", SPCWX_SOLWIND,  PLOT_CH_SOLWIND, 0, false, 9, 0, 1, 0)  \
+    X("DRAP",     SPCWX_DRAP,     PLOT_CH_DRAP,    0, false, 9, 0, 1, 0)  \
+    X("Bz",       SPCWX_BZ,       PLOT_CH_BZBT,    0, false, 3, 0, 1, 0)  \
+    X("NOAA SpW", SPCWX_NOAASPW,  PLOT_CH_NOAASPW, 0, false, 9, 0, 1, 0)  /* value = max noaa_sw.val[] */ \
+    X("Aurora",   SPCWX_AURORA,   PLOT_CH_AURORA,  0, false, 9, 0, 1, 0)  \
+    X("DST",      SPCWX_DST,      PLOT_CH_DST,     0, false, 9, 0, 1, 0)
 
-#define X(a,b,c,d,e,f,g,h) b,                   // expands SPCWX_DATA to each enum and comma
+#define X(a,b,c,d,e,f,g,h,i) b,                 // expands SPCWX_DATA to each enum and comma
 typedef enum {
     SPCWX_DATA
     SPCWX_N
@@ -2865,7 +3161,7 @@ typedef struct {
     float value;                                // current value
     bool value_ok;                              // whether value is valid
     int rank;                                   // display order after sorting for NCDXF, 0 is best
-    float m, b;                                 // slope and intercept to convert value when finding rank
+    float a, b, c;                              // ax^2 + bx + c to convert value when finding rank
 } SpaceWeather_t;
 
 extern SpaceWeather_t space_wx[SPCWX_N];
@@ -2942,6 +3238,14 @@ typedef struct {
     int n_points;                               // n points defined
 } AuroraData;
 
+typedef struct {
+    time_t next_update;                         // when to try to get new data
+    bool data_ok;                               // set when data are known good
+    float age_hrs[DST_NV];                      // negative age "hours ago", oldest first
+    float values[DST_NV];                       // values
+    int n_points;                               // n points defined
+} DSTData;
+
 extern bool retrieveBzBt (BzBtData &bzbt);
 extern bool retrieveSolarWind(SolarWindData &sw);
 extern bool retrieveSunSpots (SunSpotData &ssn);
@@ -2949,8 +3253,9 @@ extern bool retrieveSolarFlux (SolarFluxData &sf);
 extern bool retrieveDRAP (DRAPData &drap);
 extern bool retrieveXRay (XRayData &xray);
 extern bool retrieveKp (KpData &kp);
-extern bool retrieveNOAASWx(NOAASpaceWxData &noaa);
-extern bool retrieveAurora(AuroraData &a);
+extern bool retrieveNOAASWx (NOAASpaceWxData &noaa);
+extern bool retrieveAurora (AuroraData &a);
+extern bool retrieveDST (DSTData &a);
 
 extern void doNCDXFSpcWxTouch (const SCoord &s);
 extern void drawNCDXFSpcWxStats(uint16_t color);
@@ -2969,7 +3274,6 @@ extern void initSpaceWX(void);
  */
 
 extern void solveSphere (float A, float b, float cc, float sc, float *cap, float *Bp);
-extern float simpleSphereDist (const LatLong &ll1, const LatLong &ll2);
 
 
 
@@ -2983,9 +3287,11 @@ extern float simpleSphereDist (const LatLong &ll1, const LatLong &ll2);
 #define MAXDUP_DT       (5*60)                  // 2 spots are dups if this close in time, secs
 #define MAXDUP_DF       (0.1F)                  // 2 spots are dups if this close in frequency, kHz
 
-extern bool getClosestSpot (const DXSpot *list, int n_list, LabelOnMapEnd which_ends, const LatLong &ll,
-    DXSpot *sp, LatLong *llp);
-extern void drawSpotLabelOnMap (const DXSpot &spot, LabelOnMapEnd txrx, LabelOnMapDot dot);
+typedef bool (*SpotFilter)(const DXSpot *sp);
+
+extern bool getClosestSpot (DXSpot *list, int n_list, SpotFilter sfp, LabelOnMapEnd which_ends,
+    LatLong &ll, DXSpot *sp, LatLong *llp);
+extern void drawSpotLabelOnMap (DXSpot &spot, LabelOnMapEnd txrx, LabelOnMapDot dot);
 extern void drawSpotPathOnMap (const DXSpot &spot);
 extern void ditherLL (LatLong &ll);
 extern void drawSpotDot (int16_t raw_x, int16_t raw_y, uint16_t radius, LabelOnMapEnd txrx, uint16_t color);
@@ -3070,8 +3376,8 @@ extern void getDailyAlarmState (AlarmState &as, uint16_t &de_hr, uint16_t &de_mn
 extern void setDailyAlarmState (const AlarmState &as, uint16_t de_hr, uint16_t de_mn, bool utc);
 extern void getOneTimeAlarmState (AlarmState &as, time_t &t, bool &utc, char str[], size_t str_l);
 extern void getOneTimeAlarmState (AlarmState &as, time_t &t, bool &utc);
-extern bool setOneTimeAlarmState (AlarmState as, bool utc, const char time_str[]);
-extern bool setOneTimeAlarmState (AlarmState as, bool utc, time_t t);
+extern bool setOneTimeAlarmState (AlarmState as, bool utc, const char *t_str, const char *title);
+extern bool setOneTimeAlarmState (AlarmState as, bool utc, time_t t, const char *title);
 extern SWBCBits getBigClockBits(void);
 extern void SWresetIO(void);
 
@@ -3090,14 +3396,16 @@ extern void SWresetIO(void);
 extern uint32_t stringHash (const char *str);
 extern char * strtolower (char *str);
 extern char * strtoupper (char *str);
-extern char *strtrim (char *str);
+extern char *strTrimEnds (char *str);
 extern char *strcompress (char *str);
 extern void getTextBounds (const char str[], uint16_t *wp, uint16_t *hp);
 extern uint16_t getTextWidth (const char str[]);
-extern char *expandENV (const char *fn);
+extern bool expandENV (const char *fn, char *with_env, size_t with_len);
 extern uint16_t maxStringW (char *str, uint16_t maxw);
 extern const char *strcistr (const char *haystack, const char *needle);
-extern int qsString (const void *v1, const void *v2);
+extern int qsAString (const void *v1, const void *v2);
+extern int qsDString (const void *v1, const void *v2);
+extern void chompString (char *str);
 extern int strtokens (char *str, char *tokens[], int max_tokens);
 extern void quietStrncpy (char *to, const char *from, int len);
 extern void formatSexa (float dt_hrs, int &a, char &sep, int &b);
@@ -3109,6 +3417,19 @@ extern bool strHasSpace (const char *s);
 extern void strncpySubChar (char to_str[], const char from_str[], char to_char, char from_char, int to_len);
 
 
+
+
+
+
+
+
+/*********************************************************************************************
+ *
+ * tooltip.cpp
+ *
+ */
+
+void tooltip (const SCoord &s, const char *tip);
 
 
 
@@ -3158,7 +3479,7 @@ extern char NOTADIFBAND_KW[];
 extern char NOTADIFPREF_KW[];
 
 extern WatchListShow checkWatchListSpot (WatchListId wl_id, const DXSpot &dxsp);
-extern bool compileWatchList (WatchListId wl_id, const char *new_wlstr, char ynot[], size_t n_ynot);
+extern bool compileWatchList (WatchListId wl_id, const char *new_wlstr, Message &ynot);
 extern void setupWLMenuText (WatchListId wl_id, MenuText &mt, char state[WLA_MAXLEN]);
 extern char *wlCompress (char *spec);
 extern bool wlIdOk (WatchListId wl_id);
@@ -3207,8 +3528,8 @@ extern bool bypass_pw;
 #define MUF_RT_INTERVAL         (900)                   // polling interval, secs
 #define DEWX_INTERVAL           (1700)                  // polling interval, secs
 #define DXWX_INTERVAL           (1600)                  // polling interval, secs
-#define BC_INTERVAL             (2400)                  // polling interval, secs
-#define VOACAP_INTERVAL         (2500)                  // polling interval, secs
+#define BC_INTERVAL             (3400)                  // polling interval, secs
+#define VOACAP_INTERVAL         (3500)                  // polling interval, secs
 #define OTHER_MAPS_INTERVAL     (1800)                  // polling interval, secs
 #define ROTATION_INTERVAL       (getPaneRotationPeriod()) // handy pane auto rotation period in seconds
 
@@ -3234,7 +3555,6 @@ extern time_t getNTPUTC (NTPServer *);
 extern void scheduleRSSNow(void);
 extern bool getTCPLine (WiFiClient &client, char line[], uint16_t line_len, uint16_t *ll);
 extern void sendUserAgent (WiFiClient &client);
-extern bool wifiOk(void);
 extern void httpHCGET (WiFiClient &client, const char *server, const char *hc_page);
 extern bool httpSkipHeader (WiFiClient &client);
 extern bool httpSkipHeader (WiFiClient &client, const char *header, char *value, int value_len);
@@ -3253,7 +3573,7 @@ extern time_t next_update[PANE_N];
 extern uint8_t rss_interval;
 
 
-#define N_BCMODES       6                       // n voacap modes
+#define N_BCMODES       7                       // n voacap modes
 typedef struct {
     const char *name;                           // mode such as CW, SSB, etc
     uint8_t value;                              // voacap sensitivity value
@@ -3280,10 +3600,12 @@ extern char *xrayLevel (char *buf, const SpaceWeather_t &xray);
  */
 
 
-#define MIN_WIFI_RSSI (-75)                     // minimum acceptable signal strength, dBm
+#define MIN_WIFI_DBM            (-75)           // minimum acceptable signal strength, dBm
+#define MIN_WIFI_PERCENT        (10)            // minimum acceptable signal strength, percent
 
 extern void runWiFiMeter (bool warn, bool &ignore_on);
-extern bool readWiFiRSSI(int &rssi);
+extern bool readWiFiRSSI(int &rssi, bool &is_dbm);
+
 
 
 
@@ -3317,10 +3639,10 @@ typedef enum {
 extern bool updateDEWX (const SBox &box);
 extern bool updateDXWX (const SBox &box);
 extern bool drawNCDXFWx (BRB_MODE m);
-extern const WXInfo *findTZCache (const LatLong &ll, bool is_de, char ynot[]);
+extern const WXInfo *findTZCache (const LatLong &ll, bool is_de, Message &ynot);
 extern const WXInfo *findWXFast (const LatLong &ll);
 extern bool getFastWx (const LatLong &ll, WXInfo &wi);
-extern bool getCurrentWX (const LatLong &ll, bool is_de, WXInfo *wip, char ynot[]);
+extern bool getCurrentWX (const LatLong &ll, bool is_de, WXInfo *wip, Message &ynot);
 extern void doNCDXFWXTouch (BRB_MODE m);
 
 
@@ -3333,9 +3655,6 @@ extern void doNCDXFWXTouch (BRB_MODE m);
  * zones.cpp
  *
  */
-
-// uncomment this to show the bounding boxes around each zone
-// #define DEBUG_ZONES_BB
 
 typedef enum {
     ZONE_CQ,

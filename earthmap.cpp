@@ -41,7 +41,7 @@ uint8_t show_lp;                                // display long path, else short
 static SCoord moremap_s;                        // drawMoreEarth() scanning location 
 
 // cached grid colors
-static uint16_t GRIDC, GRIDC00;                 // main and highlighted
+uint16_t EARTH_GRIDC, EARTH_GRIDC00;            // main and highlighted
 
 // flag to defer drawing over map until opportune time:
 bool mapmenu_pending;
@@ -53,24 +53,17 @@ bool mapmenu_pending;
 #define THETA_GRID      15
 #define FINESTEP_GRID   (1.0F/pan_zoom.zoom)
 
-// drawMouseLoc() geometry
-#define ML_LINEDY       9                       // line height, pixels
-#define ML_NLINES       12                      // allow this many lines in box
-#define ML_MAXCHARS     9                       // max chars wide
-#define ML_INDENT       2                       // nominal indentation
-#define CDOT_R          4                       // city dot radius
 
-
-// establish GRIDC and GRIDC00
+// establish EARTH_GRIDC and EARTH_GRIDC00
 static void getGridColorCache()
 {
     // get base color
-    GRIDC = getMapColor(GRID_CSPR);
+    EARTH_GRIDC = getMapColor(GRID_CSPR);
 
     // hi contrast
     uint8_t h, s, v;
-    RGB565_2_HSV (GRIDC, &h, &s, &v);
-    GRIDC00 = v < 128 ? RA8875_WHITE : RA8875_BLACK;
+    RGB565_2_HSV (EARTH_GRIDC, &h, &s, &v);
+    EARTH_GRIDC00 = v < 128 ? RA8875_WHITE : RA8875_BLACK;
 }
 
 /* erase the DE symbol by restoring map contents.
@@ -426,7 +419,7 @@ static void drawLLGrid (int lat_step, int lng_step)
             for (float lg = lng-lng_step+FINESTEP_GRID; lg <= lng; lg += FINESTEP_GRID) {
                 ll2sRaw (deg2rad(lat), deg2rad(lg), s1, lw);
                 if (segmentSpanOkRaw (s0, s1, lw))
-                    tft.drawLineRaw (s0.x, s0.y, s1.x, s1.y, lw, lat == 0 ? GRIDC00 : GRIDC);
+                    tft.drawLineRaw (s0.x, s0.y, s1.x, s1.y, lw, lat == 0 ? EARTH_GRIDC00 : EARTH_GRIDC);
                 s0 = s1;
             }
             s0 = s1;
@@ -441,7 +434,7 @@ static void drawLLGrid (int lat_step, int lng_step)
             for (float lt = lat-lat_step+FINESTEP_GRID; lt <= lat; lt += FINESTEP_GRID) {
                 ll2sRaw (deg2rad(lt), deg2rad(lng), s1, lw);
                 if (segmentSpanOkRaw (s0, s1, lw))
-                    tft.drawLineRaw (s0.x, s0.y, s1.x, s1.y, lw, lng == 0 ? GRIDC00 : GRIDC);
+                    tft.drawLineRaw (s0.x, s0.y, s1.x, s1.y, lw, lng == 0 ? EARTH_GRIDC00 : EARTH_GRIDC);
                 s0 = s1;
             }
             s0 = s1;
@@ -486,7 +479,7 @@ static void drawAzimGrid ()
                 float lng = de_ll.lng + B;
                 ll2sRaw (lat, lng, s1, lw);
                 if (segmentSpanOkRaw (s0, s1, lw))
-                    tft.drawLineRaw (s0.x, s0.y, s1.x, s1.y, lw, GRIDC);
+                    tft.drawLineRaw (s0.x, s0.y, s1.x, s1.y, lw, EARTH_GRIDC);
                 s0 = s1;
             } else
                 s0.x = 0;
@@ -516,7 +509,7 @@ static void drawAzimGrid ()
                 float lng = de_ll.lng + B;
                 ll2sRaw (lat, lng, s1, lw);
                 if (segmentSpanOkRaw (s0, s1, lw))
-                    tft.drawLineRaw (s0.x, s0.y, s1.x, s1.y, lw, GRIDC);
+                    tft.drawLineRaw (s0.x, s0.y, s1.x, s1.y, lw, EARTH_GRIDC);
                 s0 = s1;
             } else
                 s0.x = 0;
@@ -543,10 +536,10 @@ static void drawTropicsGrid()
             ll2sRaw (deg2rad(-23.5), deg2rad(lng), s01, lw);
             ll2sRaw (deg2rad(23.5), deg2rad(lng), s11, lw);
             if (segmentSpanOkRaw (s00, s01, lw))
-                tft.drawLineRaw (s00.x, s00.y, s01.x, s01.y, lw, GRIDC);
+                tft.drawLineRaw (s00.x, s00.y, s01.x, s01.y, lw, EARTH_GRIDC);
             s00 = s01;
             if (segmentSpanOkRaw (s10, s11, lw))
-                tft.drawLineRaw (s10.x, s10.y, s11.x, s11.y, lw, GRIDC);
+                tft.drawLineRaw (s10.x, s10.y, s11.x, s11.y, lw, EARTH_GRIDC);
             s10 = s11;
         }
 
@@ -554,9 +547,9 @@ static void drawTropicsGrid()
 
         // easy! just 2 straight lines
         uint16_t y = map_b.y + map_b.h/2 - 23.5F*map_b.h/180;
-        tft.drawLine (map_b.x, y, map_b.x+map_b.w-1, y, lw, GRIDC);
+        tft.drawLine (map_b.x, y, map_b.x+map_b.w-1, y, lw, EARTH_GRIDC);
         y = map_b.y + map_b.h/2 + 23.5F*map_b.h/180;
-        tft.drawLine (map_b.x, y, map_b.x+map_b.w-1, y, lw, GRIDC);
+        tft.drawLine (map_b.x, y, map_b.x+map_b.w-1, y, lw, EARTH_GRIDC);
 
     }
 }
@@ -593,453 +586,16 @@ static void drawMapGrid()
         break;
 
     case MAPGRID_CQZONES:
-        drawZone (ZONE_CQ, GRIDC, -1);
+        drawZone (ZONE_CQ, EARTH_GRIDC, -1);
         break;
 
     case MAPGRID_ITUZONES:
-        drawZone (ZONE_ITU, GRIDC, -1);
+        drawZone (ZONE_ITU, EARTH_GRIDC, -1);
         break;
 
     default:
         fatalError ("drawMapGrid() bad mapgrid_choice: %d", mapgrid_choice);
         break;
-    }
-}
-
-/* drawMouseLoc() helper to show age in nice units.
- * update ty by dy for each row used.
- */
-static void drawML_Age (time_t t, uint16_t tx, int dy, uint16_t &ty)
-{
-    // get age in seconds but never negative
-    time_t n = myNow();
-    time_t age_s = n > t ? n - t : 0;
-
-    // show in nice units
-    char str[10];
-    tft.setCursor (tx, ty += dy);
-    tft.printf ("Age  %s", formatAge (age_s, str, sizeof(str), 4));
-}
-
-/* drawMouseLoc() helper to show DE distance and bearing to given location.
- * update ty by dy for each row used.
- */
-static void drawML_DB (const LatLong &ll, uint16_t tx, int dy, uint16_t &ty)
-{
-    // get distance and bearing to spot location
-    float dist, bearing;
-    propDEPath (show_lp, ll, &dist, &bearing);
-    dist *= ERAD_M;                             // angle to miles
-    bearing *= 180/M_PIF;                       // rad -> degrees
-    if (showDistKm())
-        dist *= KM_PER_MI;
-
-    // get bearing from DE in desired units
-    bool bearing_ismag = desiredBearing (de_ll, bearing);
-
-    // show direction
-    tft.setCursor (tx, ty += dy);
-    tft.printf ("%s %5.0f", show_lp ? "LP" : "SP", bearing);
-    if (bearing_ismag) {
-        tft.setCursor(tft.getCursorX()+2, ty-2); 
-        tft.print ('M');
-    } else {
-        tft.drawCircle (tft.getCursorX()+2, ty+1, 1, RA8875_WHITE);         // home-made degree
-    }
-
-    // show distance
-    tft.setCursor (tx, ty += dy);
-    tft.printf ("%6.0f %s", dist, showDistKm() ? "km" : "mi");
-}
-
-/* drawMouseLoc() helper to show weather at the given location,
- * update ty by dy for each row used.
- */
-static void drawML_WX (const LatLong &ll, uint16_t tx, int dy, uint16_t &ty)
-{
-    WXInfo wi;
-    if (getFastWx (ll, wi)) {
-
-        // previous could call updateClocks which changes font!
-        selectFontStyle (LIGHT_FONT, FAST_FONT);
-
-        // temperature in desired units
-        float tmp = showTempC() ? wi.temperature_c : CEN2FAH(wi.temperature_c);
-        tft.setCursor (tx, ty += dy);
-        tft.printf ("Temp%4.0f%c", tmp, showTempC() ? 'C' : 'F');
-
-        // conditions else wind
-        int clen = strlen(wi.conditions);
-        if (clen > 0) {
-            tft.setCursor (tx, ty += dy);
-            if (clen > ML_MAXCHARS)
-                clen = ML_MAXCHARS;
-            tft.printf ("%*s%.*s", (ML_MAXCHARS-clen)/2, "", ML_MAXCHARS, wi.conditions);
-        } else {
-            float spd = (showDistKm() ? 3.6F : 2.237F) * wi.wind_speed_mps; // kph or mph
-            char wbuf[30];
-            snprintf (wbuf, sizeof(wbuf), "%s@%.0f", wi.wind_dir_name, spd);
-            tft.setCursor (tx, ty += dy);
-            tft.printf ("Wnd%6s", wbuf);
-        }
-    }
-}
-
-/* drawMouseLoc() helper to show local mean time.
- * update ty by dy for each row used.
- */
-static void drawML_LMT (const LatLong &ll, uint16_t tx, int dy, uint16_t &ty)
-{
-    time_t t = myNow() + getFastTZ(ll);
-    selectFontStyle (LIGHT_FONT, FAST_FONT);
-    tft.setCursor (tx, ty += dy);
-    tft.printf ("LMT %02d:%02d", hour(t), minute(t));
-}
-
-/* drawMouseLoc() helper to show frequency.
- * update ty by dy for each row used.
- */
-static void drawML_Freq (long hz, uint16_t tx, int dy, uint16_t &ty)
-{
-    tft.setCursor (tx, ty += dy);
-    if (hz < 99999000)
-        tft.printf ("f %7.1f", hz * 1e-3);
-    else
-        tft.printf ("f %7.0f", hz * 1e-3);
-}
-
-/* drawMouseLoc() helper for looking up city.
- * if city is wanted, found and over map: change ll, ms and names_w IN PLACE and draw dot and name
- * N.B. we assume the city name background is already erased
- */
-static bool drawML_City (LatLong &ll, SCoord &ms, const SBox &info_b, uint16_t &names_w, uint16_t names_y)
-{
-    // skip if not wanted
-    if (!names_on)
-        return (false);
-
-    // get city info if one is near
-    LatLong city_ll;
-    SCoord city_ms;
-    int max_cl;
-    const char *city = getNearestCity (ll, city_ll, &max_cl);
-    if (city) {
-        // update caller unless not over map
-        ll2s (city_ll, city_ms, CDOT_R);
-        if (overMap (city_ms)) {
-            // still have to check whether over the info box
-            uint16_t min_x = info_b.x + info_b.w + CDOT_R;
-            uint16_t min_y = info_b.y + info_b.h + CDOT_R;
-            if (city_ms.x > min_x || city_ms.y > min_y) {
-                // ok! pass back new location and max name width
-                ll = city_ll;
-                ms = city_ms;
-                names_w = max_cl * 6;           // * font width
-                // dot
-                tft.fillCircle (city_ms.x, city_ms.y, CDOT_R, RA8875_RED);
-                // name, assuming background is already erased
-                uint16_t c_w = getTextWidth (city);
-                tft.setCursor (map_b.x + (map_b.w-c_w)/2, names_y + 3);
-                tft.print(city);
-            } else {
-                city = NULL;
-            }
-        }
-    }
-
-    return (city != NULL);
-}
-
-/* drawMouseLoc() helper to show map at the given ll, taking care to stay within map and out us.
- * option to ignore caring about minfo used for targets that do not have menus, eg, sun and moon.
- */
-static void drawML_MapMarker (const LatLong &ll, const SBox &minfo_b, bool ignore_minfo)
-{
-    // define mark geometry
-    #define MAPMARK_R 11                            // canonical outer radius, circles grow inward
-    static uint16_t marker_colors[] = {             // outer to inner radii
-        RA8875_RED, RA8875_RED, RA8875_BLACK, RA8875_BLACK, RA8875_RED, RA8875_RED
-    };
-    #define N_MAPMARK NARRAY(marker_colors)
-
-    // get canonical screen loc to check whether to draw at all
-    SCoord mark_s;
-    ll2s (ll, mark_s, MAPMARK_R);
-
-    // show iff over map and does not overlap with info box
-    if (overMap (mark_s) && (ignore_minfo || mark_s.x > minfo_b.x + minfo_b.w + MAPMARK_R
-                          || mark_s.y > minfo_b.y + minfo_b.h + MAPMARK_R)) {
-
-        if (tft.SCALESZ == 1) {
-            for (int i = 0; i < N_MAPMARK; i++)
-                tft.drawCircle (mark_s.x, mark_s.y, MAPMARK_R-i, marker_colors[i]);
-        } else {
-            // use full res to exactly match how spots are drawn
-            SCoord mark_s_raw;
-            ll2sRaw (ll, mark_s_raw, MAPMARK_R*tft.SCALESZ);
-            for (int i = 0; i < N_MAPMARK; i++) {
-                uint16_t raw_r = (MAPMARK_R - i)*tft.SCALESZ;
-                tft.drawCircleRaw (mark_s_raw.x, mark_s_raw.y, raw_r, tft.SCALESZ, marker_colors[i]);
-            }
-        }
-    }
-}
-
-/* draw local information about the current cursor position over the world map or pane spot.
- * called after every map draw so we only have to erase parts of azm outside the hemispheres.
- */
-static void drawMouseLoc()
-{
-    // position box just below map View button which itself moves depending whenther showing maindenhead grid
-    uint16_t tx = view_btn_b.x;                         // current text x coord
-    uint16_t ty = view_btn_b.y + view_btn_b.h;          // initial then walking text y coord
-    SBox minfo_b = {tx, ty, (uint16_t)(view_btn_b.w-1), ML_LINEDY*ML_NLINES+3};
-    ty += 3;                                            // top border
-
-    // then set size and location of the city names bar at same y
-    const uint16_t names_y = view_btn_b.y;
-    const uint16_t names_h = 14;
-    static uint16_t names_w = 500;                      // might be updated via getNearestCity()
-    uint16_t names_x = map_b.x + (map_b.w-names_w)/2;   // centered also "
-
-    // persistent flag whether city was draw last time
-    static bool was_city;
-
-    // find what needs to be shown, if any
-    SCoord ms;                                          // mouse loc but may change to city loc
-    LatLong ll;                                         // ll at ms
-    DXSpot dx_s;                                        // spot info
-    LatLong dxc_ll;                                     // ll to mark
-    PlotPane pp;                                        // set if over SDO or Moon pane
-    bool over_app = tft.getMouse (&ms.x, &ms.y);
-    bool over_map = over_app && s2ll (ms, ll);
-    bool over_psk = over_map && getClosestPSK (ll, &dx_s, &dxc_ll);     // only one that sets snr
-    bool over_spot = over_map && !over_psk &&
-                    (getClosestDXCluster (ll, &dx_s, &dxc_ll)
-                        || getClosestOnTheAirSpot (ll, &dx_s, &dxc_ll)
-                        || getClosestADIFSpot (ll, &dx_s, &dxc_ll)
-                    );
-    bool over_pane = over_app && !over_map &&
-                    (getDXCPaneSpot (ms, &dx_s, &dxc_ll)
-                        || getMaxDistPSK (ms, &dx_s, &dxc_ll)
-                        || getOnTheAirPaneSpot (ms, &dx_s, &dxc_ll)
-                        || getADIFPaneSpot (ms, &dx_s, &dxc_ll)
-                    );
-    bool over_sdo = over_app && !over_map && (pp = findPaneChoiceNow(PLOT_CH_SDO)) != PANE_NONE
-                        && inBox (ms, plot_b[pp]);
-    bool over_moon = over_app && !over_map && (pp = findPaneChoiceNow(PLOT_CH_MOON)) != PANE_NONE
-                        && inBox (ms, plot_b[pp]);
-    bool draw_menu = over_map || over_psk || over_spot || over_pane;
-
-    // erase any previous city then reset was_city as flag for next time
-    if (was_city) {
-        tft.fillRect (names_x, names_y, names_w, names_h, RA8875_BLACK);
-        was_city = false;
-    }
-
-    // highlight the zone containing the cursor if appropriate
-    if (draw_menu && over_map) {
-        int cqzone_n = 0, ituzone_n = 0;
-        if (mapgrid_choice == MAPGRID_CQZONES && findZoneNumber (ZONE_CQ, ms, &cqzone_n))
-            drawZone (ZONE_CQ, GRIDC00, cqzone_n);
-        if (mapgrid_choice == MAPGRID_ITUZONES && findZoneNumber (ZONE_ITU, ms, &ituzone_n))
-            drawZone (ZONE_ITU, GRIDC00, ituzone_n);
-    }
-
-    // erase menu area if going to show new data or clean up edges when not mercator
-    static bool drew_menu;
-    if (draw_menu || (map_proj != MAPP_MERCATOR && drew_menu))
-        fillSBox (minfo_b, RA8875_BLACK);
-    drew_menu = draw_menu;
-
-    // mark map spot if any
-    if (over_sdo)
-        drawML_MapMarker (sun_ss_ll, minfo_b, true);
-    else if (over_moon)
-        drawML_MapMarker (moon_ss_ll, minfo_b, true);
-    else if (over_psk || over_spot || over_pane)
-        drawML_MapMarker (dxc_ll, minfo_b, false);
-
-    // that's all folks if no menu
-    if (!draw_menu)
-        return;
-
-    // draw spot info in menu table, if any.
-    // N.B. show city dot and name only if no spot to avoid appearance of fake association.
-
-    // prep for text
-    selectFontStyle (LIGHT_FONT, FAST_FONT);
-    tft.setTextColor (RA8875_WHITE);
-
-    if (over_psk) {
-
-        // PSK, WSPR or RBN spot
-
-        // adjust for text 
-        char buf[ML_MAXCHARS+1];
-        uint16_t tw;
-
-        // show tx info
-        snprintf (buf, sizeof(buf), "%.*s", ML_MAXCHARS, dx_s.tx_call);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty);
-        tft.printf (buf);
-        snprintf (buf, sizeof(buf), "%.*s", ML_MAXCHARS, dx_s.tx_grid);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty += ML_LINEDY);
-        tft.printf (buf);
-
-        // show rx info
-        snprintf (buf, sizeof(buf), "%.*s", ML_MAXCHARS, dx_s.rx_call);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty += ML_LINEDY);
-        tft.printf (buf);
-        snprintf (buf, sizeof(buf), "%.*s", ML_MAXCHARS, dx_s.rx_grid);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty += ML_LINEDY);
-        tft.printf (buf);
-
-        // show mode
-        snprintf (buf, sizeof(buf), "%.*s", ML_MAXCHARS, dx_s.mode);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty += ML_LINEDY);
-        tft.printf (buf);
-
-        // show freq
-        drawML_Freq (1000*dx_s.kHz, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // show age
-        drawML_Age (dx_s.spotted, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // show snr
-        tft.setCursor (tx+ML_INDENT, ty += ML_LINEDY);
-        tft.printf ("SNR %5.0f", dx_s.snr);
-
-        // show distance and bearing
-        drawML_DB (dxc_ll, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // show weather
-        drawML_WX (dxc_ll, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // border in band color
-        drawSBox (minfo_b, getBandColor(dx_s.kHz));
-        // tft.drawRect (view_btn_b.x, view_btn_b.y + view_btn_b.h, view_btn_b.w-1, ML_LINEDY*ML_NLINES+1,
-                        // getBandColor(dx_s.kHz));
-
-    } else if (over_spot || over_pane) {
-
-        // DX Cluster or POTA/SOTA or ADIF spot
-
-        // adjust for text 
-        char buf[ML_MAXCHARS+1];
-        uint16_t tw;
-
-        // show tx info
-        snprintf (buf, sizeof(buf), "%.*s", ML_MAXCHARS, dx_s.tx_call);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty);
-        tft.printf (buf);
-        snprintf (buf, sizeof(buf), "%.*s", 4, dx_s.tx_grid);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty += ML_LINEDY);
-        tft.printf (buf);
-
-        // show rx info
-        snprintf (buf, sizeof(buf), "%.*s", ML_MAXCHARS, dx_s.rx_call);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty += ML_LINEDY);
-        tft.printf (buf);
-        snprintf (buf, sizeof(buf), "%.*s", 4, dx_s.rx_grid);
-        tw = getTextWidth(buf);
-        tft.setCursor (tx + (view_btn_b.w-tw)/2, ty += ML_LINEDY);
-        tft.printf (buf);
-
-        // show mode if known
-        if (strlen (dx_s.mode) > 0) {
-            snprintf (buf, sizeof(buf), "%.*s", ML_MAXCHARS, dx_s.mode);
-            tw = getTextWidth(buf);
-            tft.setCursor (tx + (view_btn_b.w-tw)/2, ty += ML_LINEDY);
-            tft.printf (buf);
-        } else
-            ty += ML_LINEDY;
-
-        // show freq
-        drawML_Freq (dx_s.kHz*1000, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // show spot age
-        drawML_Age (dx_s.spotted, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // show local time
-        drawML_LMT (dxc_ll, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // show distance and bearing
-        drawML_DB (dxc_ll, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // show weather
-        drawML_WX (dxc_ll, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // border in band color
-        drawSBox (minfo_b, getBandColor(dx_s.kHz));
-        // tft.drawRect (view_btn_b.x, view_btn_b.y + view_btn_b.h, view_btn_b.w-1, ML_LINEDY*ML_NLINES+1,
-                        // getBandColor(dx_s.kHz));
-
-    } else if (over_map) {
-
-        // arbitrary cursor location, not a spot
-
-        // move ll to city and draw if interested
-        was_city = drawML_City (ll, ms, minfo_b, names_w, names_y);
-
-        // show lat/long
-        tft.setCursor (tx+ML_INDENT, ty);
-        tft.printf ("Lat %4.0f%c", fabsf(ll.lat_d), ll.lat_d < 0 ? 'S' : 'N');
-        tft.setCursor (tx+ML_INDENT, ty += ML_LINEDY);
-        tft.printf ("Lng %4.0f%c", fabsf(ll.lng_d), ll.lng_d < 0 ? 'W' : 'E');
-
-        // show maid
-        char maid[MAID_CHARLEN];
-        ll2maidenhead (maid, ll);
-        tft.setCursor (tx+ML_INDENT, ty += ML_LINEDY);
-        tft.printf ("Grid %4.4s", maid);
-
-        // cq zone
-        int cqzone_n = 0;
-        if (findZoneNumber (ZONE_CQ, ms, &cqzone_n)) {
-            tft.setCursor (tx+ML_INDENT, ty += ML_LINEDY);
-            tft.printf ("CQ  %5d", cqzone_n);
-        }
-
-        // itu zone
-        int ituzone_n = 0;
-        if (findZoneNumber (ZONE_ITU, ms, &ituzone_n)) {
-            tft.setCursor (tx+ML_INDENT, ty += ML_LINEDY);
-            tft.printf ("ITU %5d", ituzone_n);
-        }
-
-        // show local time
-        drawML_LMT (ll, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // prefix
-        char prefix[MAX_PREF_LEN];
-        ty += ML_LINEDY;
-        if (ll2Prefix (ll, prefix)) {
-            tft.setCursor (tx+ML_INDENT, ty);
-            tft.printf ("Pfx %5.5s", prefix);
-        }
-
-        // gap
-        ty += ML_LINEDY;
-
-        // show distance and bearing
-        drawML_DB (ll, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // show weather
-        drawML_WX (ll, tx+ML_INDENT, ML_LINEDY, ty);
-
-        // border
-        drawSBox (minfo_b, RA8875_WHITE);
-        // tft.drawRect (view_btn_b.x, view_btn_b.y + view_btn_b.h, view_btn_b.w-1, ML_LINEDY*ML_NLINES+1,
-                        // RA8875_WHITE);
     }
 }
 
@@ -1109,7 +665,7 @@ static void updateCircumstances()
     getSolarCir (utc, de_ll, solar_cir);
     sun_ss_ll.lat_d = rad2deg(solar_cir.dec);
     sun_ss_ll.lng_d = -rad2deg(solar_cir.gha);
-    normalizeLL (sun_ss_ll);
+    sun_ss_ll.normalize();
     csslat = cosf(sun_ss_ll.lat);
     ssslat = sinf(sun_ss_ll.lat);
     ll2s (sun_ss_ll, sun_c.s, SUN_R+1);
@@ -1117,7 +673,7 @@ static void updateCircumstances()
     getLunarCir (utc, de_ll, lunar_cir);
     moon_ss_ll.lat_d = rad2deg(lunar_cir.dec);
     moon_ss_ll.lng_d = -rad2deg(lunar_cir.gha);
-    normalizeLL (moon_ss_ll);
+    moon_ss_ll.normalize();
     ll2s (moon_ss_ll, moon_c.s, MOON_R+1);
 
     updateSatPath();
@@ -1151,11 +707,10 @@ static void drawMapMenuButton()
  */
 static void drawMapMenu()
 {
-
     enum MIName {     // menu items -- N.B. must be in same order as mitems[]
         MI_STY_TTL,
-            MI_STR_CRY, MI_STY_TER, MI_STY_DRA, MI_STY_MUF, MI_STY_MRT, MI_STY_AUR, MI_STY_WXX,
-            MI_STY_TOA, MI_STY_REL,
+            MI_STY_CTY, MI_STY_TER, MI_STY_DRA, MI_STY_MUF, MI_STY_MRT, MI_STY_AUR, MI_STY_WXX,
+            MI_STY_CLO, MI_STY_USR, MI_STY_TOA, MI_STY_REL,
         MI_GRD_TTL,
             MI_GRD_NON, MI_GRD_TRO, MI_GRD_LLG, MI_GRD_MAI, MI_GRD_AZM, MI_GRD_CQZ, MI_GRD_ITU,
         MI_PRJ_TTL,
@@ -1176,8 +731,10 @@ static void drawMapMenu()
             {MENU_AL1OFN, IS_CMROT(CM_MUF_RT),    1, SEC_INDENT, cm_info[CM_MUF_RT].name, 0},
             {MENU_AL1OFN, IS_CMROT(CM_AURORA),    1, SEC_INDENT, cm_info[CM_AURORA].name, 0},
             {MENU_AL1OFN, IS_CMROT(CM_WX),        1, SEC_INDENT, cm_info[CM_WX].name, 0},
-            {MENU_IGNORE, false,                  1, SEC_INDENT, NULL, 0}, // see below
-            {MENU_IGNORE, false,                  1, SEC_INDENT, NULL, 0}, // see below
+            {MENU_AL1OFN, IS_CMROT(CM_CLOUDS),    1, SEC_INDENT, cm_info[CM_CLOUDS].name, 0},
+            {MENU_IGNORE, false,                  1, SEC_INDENT, NULL, 0}, // CM_USER see below
+            {MENU_IGNORE, false,                  1, SEC_INDENT, NULL, 0}, // CM_PMTOA see below
+            {MENU_IGNORE, false,                  1, SEC_INDENT, NULL, 0}, // CM_PMREL see below
         {MENU_LABEL, false, 0, PRI_INDENT, "Grid:", 0},
             {MENU_1OFN, false, 2, SEC_INDENT, "None", 0},
             {MENU_1OFN, false, 2, SEC_INDENT, grid_styles[MAPGRID_TROPICS], 0},
@@ -1210,6 +767,13 @@ static void drawMapMenu()
         mitems[MI_STY_REL].type = MENU_AL1OFN;
         mitems[MI_STY_REL].set = true;
         mitems[MI_STY_REL].label = getCoreMapStyle (CM_PMREL, propname_rel);
+    }
+
+    // if CM_USER is possible add to menu
+    if (allWebMapImagesOk()) {
+        mitems[MI_STY_USR].type = MENU_AL1OFN;
+        mitems[MI_STY_USR].set = IS_CMROT(CM_USER);
+        mitems[MI_STY_USR].label = cm_info[CM_USER].name;
     }
 
     mitems[MI_GRD_NON].set = mapgrid_choice == MAPGRID_OFF;
@@ -1246,7 +810,7 @@ static void drawMapMenu()
         // build new map_rotset
         uint16_t prev_rotset = map_rotset;
         map_rotset = 0;
-        if (mitems[MI_STR_CRY].set)
+        if (mitems[MI_STY_CTY].set)
             scheduleNewCoreMap (CM_COUNTRIES);
         if (mitems[MI_STY_TER].set)
             scheduleNewCoreMap (CM_TERRAIN);
@@ -1260,6 +824,10 @@ static void drawMapMenu()
             scheduleNewCoreMap (CM_AURORA);
         if (mitems[MI_STY_WXX].set)
             scheduleNewCoreMap (CM_WX);
+        if (mitems[MI_STY_CLO].set)
+            scheduleNewCoreMap (CM_CLOUDS);
+        if (mitems[MI_STY_USR].set)
+            scheduleNewCoreMap (CM_USER);
         if (mitems[MI_STY_TOA].set)
             scheduleNewCoreMap (CM_PMTOA);
         if (mitems[MI_STY_REL].set)
@@ -1330,10 +898,11 @@ static void drawMapMenu()
             rss_on = mitems[MI_RSS_YES].set;
             NVWriteUInt8 (NV_RSS_ON, rss_on);
         }
-    }
 
-    initEarthMap();
-    tft.drawPR();
+        // engage change
+        initEarthMap();
+        tft.drawPR();
+    }
 
     // discard any extra taps
     drainTouch();
@@ -1406,19 +975,22 @@ void drawMoreEarth()
     // advance row, wrap and reset and finish up at the end
     if ((moremap_s.y += 1) >= map_b.y + EARTH_H) {
 
-        drawMapGrid();
-        drawSatPathAndFoot();
-        if (waiting4DXPath())
-            drawDXPath();
-        drawPSKPaths ();
-        drawAllSymbols();
-        drawSatNameOnRow (0);
-        drawMouseLoc();
+        // draw goodies unless showing CM_USER
+        if (core_map != CM_USER) {
+            drawMapGrid();
+            drawSatPathAndFoot();
+            if (waiting4DXPath())
+                drawDXPath();
+            drawPSKPaths ();
+            drawAllSymbols();
+            drawSatName();
+            drawInfoBox();
+        }
 
         // draw now
         tft.drawPR();
 
-        // check some things that look best with a clean map beneath
+        // check pending events
         if (mapmenu_pending) {
             drawMapMenu();
             mapmenu_pending = false;
@@ -1427,6 +999,8 @@ void drawMoreEarth()
             drawMapPopup();
             map_popup.pending = false;
         }
+
+        // rotate?
         checkBGMap();
 
         // prep for next
@@ -1642,9 +1216,10 @@ bool s2ll (const SCoord &s, LatLong &ll)
 
         // straight rectangular mercator projection
         ll.lat_d = 180.0F*((map_b.y + map_b.h/2 - s.y)/(float)pan_zoom.zoom + pan_zoom.pan_y)/map_b.h;
-        ll.lng_d = 360.0F*((s.x - map_b.x - map_b.w/2)/(float)pan_zoom.zoom + pan_zoom.pan_x)/map_b.w
-                        + getCenterLng();
-        normalizeLL(ll);
+        ll.lng_d = 360.0F*((s.x - map_b.x - map_b.w/2)/(float)pan_zoom.zoom + pan_zoom.pan_x)/map_b.w;
+        if (core_map != CM_USER)
+            ll.lng_d += getCenterLng();
+        ll.normalize();
 
         } break;
 
@@ -1944,7 +1519,7 @@ void antipode (LatLong &to, const LatLong &from)
 {
     to.lat_d = -from.lat_d;
     to.lng_d = from.lng_d+180;
-    normalizeLL(to);
+    to.normalize();
 }
 
 /* return whether s is over the view_btn_b, including an extra border for fat lines or DX etc

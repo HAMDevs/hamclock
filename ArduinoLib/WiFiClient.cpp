@@ -13,36 +13,27 @@ WiFiClient::WiFiClient()
 	socket = -1;
 	n_peek = 0;
         next_peek = 0;
-        eof = false;
 }
 
 // constructor handed an open socket to use
 WiFiClient::WiFiClient(int fd)
 {
-        // init
-	socket = -1;
-	n_peek = 0;
-        next_peek = 0;
-        eof = false;
-
         if (fd >= 0 && debugLevel (DEBUG_NET, 1))
             printf ("WiFiCl: new WiFiClient inheriting fd %d\n", fd);
 
+        // init
 	socket = fd;
 	n_peek = 0;
         next_peek = 0;
-        eof = false;
 }
 
-// return whether this socket is active and make sure it's closed if not
+// return whether this socket is active
 WiFiClient::operator bool()
 {
-        bool is_active = socket != -1 && !eof;
-        if (debugLevel (DEBUG_NET, 3))
-            printf ("WiFiCl: bool fd %d: active?%d eof?%d\n", socket, is_active, eof);
-        if (!is_active)
-            stop();
-	return (is_active);
+        bool active = socket >= 0;
+        if (active && debugLevel (DEBUG_NET, 2))
+            printf ("WiFiCl: fd %d is active\n", socket);
+	return (active);
 }
 
 int WiFiClient::connect_to (int sockfd, struct sockaddr *serv_addr, int addrlen, int to_ms)
@@ -154,7 +145,6 @@ bool WiFiClient::connect(const char *host, int port)
 	socket = sockfd;
 	n_peek = 0;
         next_peek = 0;
-        eof = false;
 
         return (true);
 }
@@ -184,7 +174,7 @@ void WiFiClient::stop()
 	    socket = -1;
 	    n_peek = 0;
             next_peek = 0;
-	} else if (debugLevel (DEBUG_NET, 3))
+	} else if (debugLevel (DEBUG_NET, 2))
             printf ("WiFiCl: fd %d already stopped\n", socket);
 }
 
@@ -193,52 +183,108 @@ bool WiFiClient::connected()
 	return (socket >= 0);
 }
 
-int WiFiClient::available()
+/* return whether more is available after waiting up to ms.
+ * non-standard
+ */
+bool WiFiClient::pending(int ms)
 {
-        // none if closed or eof
-        if (socket < 0 || eof)
+        struct timeval tv;
+        fd_set rset;
+        FD_ZERO (&rset);
+        FD_SET (socket, &rset);
+        tv.tv_sec = ms/1000;
+        tv.tv_usec = (ms-1000*tv.tv_sec)*1000;
+        int s = select (socket+1, &rset, NULL, NULL, &tv);
+        if (s < 0) {
+            printf ("WiFiCl: fd %d select(%d ms): %s\n", socket, ms, strerror(errno));
+	    stop();
+	    return (false);
+	}
+
+        bool more = s > 0;
+
+        if (debugLevel (DEBUG_NET, 2))
+            printf ("WiFiCl: %smore pending\n", more ? "" : "no ");
+
+        return (more);
+}
+
+/* return next value in peek or wait up to given time to add more.
+ * return 1 if read() or readArray() will return immediately else 0 if nothing more.
+ */
+int WiFiClient::available (int pending_ms)
+{
+        // certainly none if closed
+        if (socket < 0)
             return (0);
 
         // simple if unread bytes already available
 	if (next_peek < n_peek)
 	    return (1);
 
-        // don't block if nothing more is available
-        if (!pending(0))
+        // wait as instructed
+        if (!pending(pending_ms))
             return (0);
 
         // read more
 	int nr = ::read(socket, peek, sizeof(peek));
 	if (nr > 0) {
-            if (debugLevel (DEBUG_NET, 1))
-                printf ("WiFiCl: read(%d) %d\n", socket, nr);
             if (debugLevel (DEBUG_NET, 2))
+                printf ("WiFiCl: available read(%d,%ld) %d\n", socket, (long)sizeof(peek), nr);
+            if (debugLevel (DEBUG_NET, 3))
                 logBuffer (peek, nr);
 	    n_peek = nr;
             next_peek = 0;
 	    return (1);
 	} else if (nr == 0) {
             if (debugLevel (DEBUG_NET, 1))
-                printf ("WiFiCl: read(%d) EOF\n", socket);
-            eof = true;
+                printf ("WiFiCl: available read(%d) EOF\n", socket);
 	    stop();
 	    return (0);
         } else {
             if (debugLevel (DEBUG_NET, 1))
-                printf ("WiFiCl: read(%d): %s\n", socket, strerror(errno));
+                printf ("WiFiCl: available read(%d): %s\n", socket, strerror(errno));
 	    stop();
 	    return (0);
 	}
 }
 
+/* wait as long as READ_PENDING_MS read next char.
+ * return char else -1 if EOF
+ */
 int WiFiClient::read()
 {
-	if (available()) {
-            if (debugLevel (DEBUG_NET, 3))
-                printf ("WiFiCl: read(%d) returning %c %d\n", socket, peek[next_peek], peek[next_peek]);
-            return (peek[next_peek++]);
+        if (available (READ_PENDING_MS)) {
+            uint8_t p = peek[next_peek++];
+            if (debugLevel (DEBUG_NET, 3)) {
+                int n_more = n_peek - next_peek;
+                if (isprint (p))
+                    printf ("WiFiCl: read(%d) returning %c %d, %d more\n", socket, p, p, n_more);
+                else
+                    printf ("WiFiCl: read(%d) returning   %d, %d more\n", socket, p, n_more);
+            }
+            return (p);
         }
 	return (-1);
+}
+
+/* wait as long as READ_PENDING_MS to read up to count more bytes into array.
+ * return actual count or 0 when no more.
+ */
+int WiFiClient::readArray (uint8_t *array, long count)
+{
+        int n_return = 0;
+
+        if (available (READ_PENDING_MS)) {
+            int n_available = n_peek - next_peek;
+            n_return = count > n_available ? n_available : count;
+            memcpy (array, &peek[next_peek], n_return);
+            next_peek += n_return;
+        }
+
+        if (debugLevel (DEBUG_NET, 2))
+            printf ("WiFiCl: readArray(%d,%ld) %d\n", socket, count, n_return);
+        return (n_return);
 }
 
 int WiFiClient::write (const uint8_t *buf, int n)
@@ -265,9 +311,9 @@ int WiFiClient::write (const uint8_t *buf, int n)
             }
 	}
 
-        if (debugLevel (DEBUG_NET, 1))
-            printf ("WiFiCl: write(%d) %d\n", socket, n);
         if (debugLevel (DEBUG_NET, 2))
+            printf ("WiFiCl: write(%d) %d\n", socket, n);
+        if (debugLevel (DEBUG_NET, 3))
             logBuffer (buf, n);
 
 	return (n);
@@ -388,61 +434,4 @@ IPAddress WiFiClient::remoteIP()
         int oct0, oct1, oct2, oct3;
         sscanf (s, "%d.%d.%d.%d", &oct0, &oct1, &oct2, &oct3);
 	return (IPAddress(oct0,oct1,oct2,oct3));
-}
-
-/* return whether more is available after waiting up to ms.
- * non-standard
- */
-bool WiFiClient::pending(int ms)
-{
-        struct timeval tv;
-        fd_set rset;
-        FD_ZERO (&rset);
-        FD_SET (socket, &rset);
-        tv.tv_sec = ms/1000;
-        tv.tv_usec = (ms-1000*tv.tv_sec)*1000;
-        int s = select (socket+1, &rset, NULL, NULL, &tv);
-        if (s < 0) {
-            printf ("WiFiCl: fd %d select(%d ms): %s\n", socket, ms, strerror(errno));
-	    stop();
-	    return (false);
-	}
-        return (s != 0);
-}
-
-/* read n bytes unless EOF. return whether ok.
- */
-bool WiFiClient::readArray (char buf[], int n)
-{
-        // first use any in peek[]
-        if (n_peek > next_peek) {
-            int n_more = n_peek - next_peek;
-            int n_use = n < n_more ? n : n_more;
-            memcpy (buf, peek+next_peek, n_use);
-            next_peek += n_use;
-            buf += n_use;
-            n -= n_use;
-        }
-
-        // if need more bypass peek[] which will now be empty
-        while (n > 0) {
-            if (!pending(5000))
-                return (false);
-            int nr = ::read (socket, buf, n);
-            if (nr < 0) {
-                printf ("WiFiCl: read(%d,%d): %s\n", socket, n, strerror(errno));
-                return (false);
-            }
-            if (nr == 0) {
-                if (debugLevel (DEBUG_NET, 1))
-                    printf ("WiFiCl: readArray(%d) EOF\n", socket);
-                eof = true;
-                stop();
-                return (false);
-            }
-            buf += nr;
-            n -= nr;
-        }
-
-        return (true);
 }

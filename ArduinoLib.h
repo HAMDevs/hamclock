@@ -26,6 +26,11 @@
   #define _IS_FREEBSD
 #endif
 
+#if defined(__NetBSD__)
+  #define _IS_NETBSD
+#endif
+
+
 #if defined (__APPLE__)
     #define _IS_APPLE
     #if defined(__aarch64__) || defined(__arm64__)
@@ -41,9 +46,27 @@
       #if __has_include(<gpiod.h>) || __has_include(<bcm_host.h>) || __has_include(<pigpio.h>)
         #define _IS_LINUX_RPI
       #endif
+      #if __has_include("/etc/armbian-release")
+        #define _IS_LINUX_ARMBIAN
+      #endif
+  #endif
+#endif
+
+#if defined(_IS_LINUX)
+  #if defined(__has_include)
+      // alpine linux does not include linux_headers package by default
+      #if __has_include(<linux/wireless.h>)
+        #define _LINUX_WIRELESS_OK
+      #endif
+  #endif
+  #if defined(_USE_GPIOD)
+      #include <gpiod.h>
+      #define _NATIVE_GPIO_LINUX              // set for either GPIOD or GPIOBC
+      #define _NATIVE_GPIOD_LINUX             // gpiod is sufficiently mature to use
   #endif
 #endif
     
+
 #if defined(__has_include)
   #if defined(_IS_FREEBSD) && __has_include(<dev/iicbus/iic.h>)
     #define _NATIVE_I2C_FREEBSD
@@ -60,12 +83,6 @@
         #include <libgpio.h>
     #endif
   #elif defined(_IS_LINUX)
-    // be prepared for either gpiod or legacy broadcom memory map interface
-    #if __has_include(<gpiod.h>)
-        #include <gpiod.h>
-        #define _NATIVE_GPIO_LINUX              // set for either GPIOD or GPIOBC
-        #define _NATIVE_GPIOD_LINUX             // gpiod is sufficiently mature to use
-    #endif
     #if __has_include(<pigpio.h>)
         #if !defined(_NATIVE_GPIO_LINUX)
             #define _NATIVE_GPIO_LINUX          // set for either GPIOD or GPIOBC; avoid dup
@@ -121,19 +138,25 @@ typedef enum {
  */
 #define DEBUG_SUBSYS                        \
     X(DEBUG_ADIF,       "ADIF")             \
+    X(DEBUG_BMP,        "BMP")              \
     X(DEBUG_BC,         "BigClock")         \
+    X(DEBUG_CACHE,      "cache")            \
     X(DEBUG_CONTESTS,   "contests")         \
+    X(DEBUG_CTY,        "cty")              \
     X(DEBUG_DXC,        "dxcluster")        \
+    X(DEBUG_DXPEDS,     "dxpeds")           \
     X(DEBUG_GIMBAL,     "gimbal")           \
     X(DEBUG_IO,         "io")               \
-    X(DEBUG_WEB,        "live-web")         \
+    X(DEBUG_WEB,        "liveweb")          \
     X(DEBUG_MENUS,      "menus")            \
     X(DEBUG_NMEA,       "NMEA")             \
     X(DEBUG_NVRAM,      "NVRAM")            \
     X(DEBUG_NET,        "network")          \
-    X(DEBUG_RADIO,      "radio")            \
+    X(DEBUG_RIG,        "rig")              \
+    X(DEBUG_ESATS,      "esats")            \
     X(DEBUG_SCROLL,     "scroller")         \
     X(DEBUG_WL,         "watchlist")        \
+    X(DEBUG_WIFI,       "wifi")             \
     X(DEBUG_WX,         "wx")               \
     X(DEBUG_ZONES,      "zones")
 
@@ -176,6 +199,8 @@ extern bool testPassword (const char *category, const char *candidate_pw);
 extern const char *pw_file;
 extern void NVReadX11Geom (int &x, int &y, int &w, int &h);
 extern void NVWriteX11Geom (int x, int y, int w, int h);
+extern char *strTrimAll (char *str);
+
 
 
 #define N_DIAG_FILES 4
@@ -192,7 +217,16 @@ typedef enum {
     SW_ALARMOFF_PIN = 4,
     SATALARM_PIN    = 5,
     ONAIR_PIN       = 6,
-    MCP_N_LINES     = 7,                // number of real pins assigned
+    RESERVED_PIN    = 7,
+    USER1_PIN       = 8,
+    USER2_PIN       = 9,
+    USER3_PIN       = 10,
+    USER4_PIN       = 11,
+    USER5_PIN       = 12,
+    USER6_PIN       = 13,
+    USER7_PIN       = 14,
+    USER8_PIN       = 15,
+    MCP_N_LINES     = 16,               // number of real pins assigned
     MCP_FAKE_KX3    = 99                // see ArduinoLib/Adafruit_MCP23X17.cpp
 } MCP23017Pins;
 

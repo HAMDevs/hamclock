@@ -12,9 +12,6 @@
 
 #include "HamClock.h"
 
-// uncomment to set debug level before net comes up
-// #define EARLY_NV_DEBUG 1
-
 #define NV_BASE         55      // base address, move anywhere else to effectively start fresh
 #define NV_COOKIE       0x5A    // magic cookie to decide whether a value is valid
 
@@ -82,7 +79,7 @@ static const uint8_t nv_sizes[NV_N] = {
     NV_WIFI_SSID_LEN,           // NV_WIFI_SSID
     NV_WIFI_PW_OLD_LEN,         // NV_WIFI_PASSWD_OLD
     NV_CALLSIGN_LEN,            // NV_CALLSIGN
-    NV_SATNAME_LEN,             // NV_SATNAME
+    NV_SATNAME_LEN,             // NV_SAT1NAME
     1,                          // NV_DE_SRSS
 
     // 40
@@ -123,8 +120,8 @@ static const uint8_t nv_sizes[NV_N] = {
     // 65
     NV_NTPHOST_OLD_LEN,         // NV_NTPHOST_OLD
     1,                          // NV_GPIOOK
-    2,                          // NV_SATPATHCOLOR
-    2,                          // NV_SATFOOTCOLOR
+    2,                          // NV_SAT1COLOR
+    2,                          // NV_SAT2COLOR
     2,                          // NV_X11FLAGS
 
     // 70
@@ -354,6 +351,15 @@ static const uint8_t nv_sizes[NV_N] = {
     // 230
     1,                          // NV_UDPSETSDX
     4,                          // NV_SPCWXCHOICE
+    1,                          // NV_DXPEDS
+    1,                          // NV_UDPSPOTS
+    1,                          // NV_AUTOUPGRADE
+
+    // 235
+    1,                          // NV_MAXTLEAGE
+    2,                          // NV_MINLBLDIST
+    NV_SATNAME_LEN,             // NV_SAT2NAME
+    1,                          // NV_PSK_SHOWPATH
 
 };
 
@@ -381,11 +387,6 @@ static void initEEPROM()
     if (before)
         return;
     before = true;
-
-    // possible early debug
-    #if defined(EARLY_NV_DEBUG)
-    (void) setDebugLevel ("NVRAM", EARLY_NV_DEBUG);
-    #endif
 
     // init EEPROM
     uint16_t ee_used, ee_size;
@@ -597,6 +598,13 @@ void NVWriteUInt8 (NV_Name e, uint8_t u)
     nvramWriteBytes (e, (uint8_t*)&u, 1);
 }
 
+/* write the given int8_t value to the given NV_name
+ */
+void NVWriteInt8 (NV_Name e, int8_t i)
+{
+    nvramWriteBytes (e, (uint8_t*)&i, 1);
+}
+
 /* write the given string value to the given NV_name
  */
 void NVWriteString (NV_Name e, const char *str)
@@ -652,6 +660,13 @@ bool NVReadInt16 (NV_Name e, int16_t *ip)
 bool NVReadUInt8 (NV_Name e, uint8_t *up)
 {
     return (nvramReadBytes (e, (uint8_t*)up, 1));
+}
+
+/* read the given NV_Name int8_t value, return whether found in NVRAM.
+ */
+bool NVReadInt8 (NV_Name e, int8_t *ip)
+{
+    return (nvramReadBytes (e, (uint8_t*)ip, 1));
 }
 
 /* read the given NV_Name string value, return whether found in NVRAM.

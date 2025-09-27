@@ -16,10 +16,24 @@
 #define NVBIT_SHOWDATE  0x1                     // showing dates
 #define NVBIT_SHOWDETZ  0x2                     // showing DE time zone
 
-// URL to access info
-static const char contest_page[] = "/contests/contests311.txt";
+// URL and local cache file to access info
+static const char contests_page[] = "/contests/contests311.txt";
+static const char contests_fn[] = "contests311.txt";
+static const char week_url[] = "https://www.contestcalendar.com/weeklycont.php";
+#define CONTESTS_MAXAGE 3600                    // update when cache older than this, secs
+#define CONTESTS_MINSIZ   10                    // min acceptable size is just attribution line
 
-static ContestEntry *contests;                  // malloced list of ContestEntry
+// info about each contest
+typedef struct {
+    time_t start_t;                             // contest start time, always UTC
+    time_t end_t;                               // contest end time, always UTC
+    char *date_str;                             // malloced date string as user wants to see it
+    char *title;                                // malloced title
+    char *url;                                  // malloced web page URL
+    bool was_active;                            // set once now > start_t
+} ContestEntry;
+
+static ContestEntry *contests;                  // malloced list of ContestEntry, count in cts_ss.n_data
 static char *credit;                            // malloced credit line
 static bool show_date;                          // whether to show 2nd line with date
 static bool show_detz;                          // whether to show dates in DE timezone
@@ -87,7 +101,7 @@ static void drawContestsPane (const SBox &box)
     tft.setTextColor(RA8875_WHITE);
     uint16_t y0 = box.y + START_DY;
     int min_i, max_i;
-    if (cts_ss.getVisIndices (min_i, max_i) > 0) {
+    if (cts_ss.getVisDataIndices (min_i, max_i) > 0) {
         for (int i = min_i; i <= max_i; i++) {
             ContestEntry &ce = contests[i];
             int r = cts_ss.getDisplayRow(i);
@@ -95,8 +109,7 @@ static void drawContestsPane (const SBox &box)
                 uint16_t y = y0 + r*2*CONTEST_DY;
                 if (now > ce.start_t && now < ce.end_t)
                     tft.fillRect (box.x+1, y-4, box.w-2, 2*CONTEST_DY+1, NOW_COLOR);
-                else if (i < max_i)
-                    tft.drawLine (box.x+1, y+2*CONTEST_DY-3, box.x+box.w-2, y+2*CONTEST_DY-3, 2, TD_COLOR);
+                tft.drawLine (box.x+1, y+2*CONTEST_DY-3, box.x+box.w-2, y+2*CONTEST_DY-3, 2, TD_COLOR);
                 uint16_t w = getTextWidth (ce.title);
                 tft.setCursor (box.x + (box.w-w)/2, y);
                 tft.print (ce.title);
@@ -214,9 +227,8 @@ static void formatTimeLine (const SBox &box, time_t t1, time_t t2, char str[], s
         }
     }
 
-    // be absolutely certain it fits within box
-    for (uint16_t str_w = getTextWidth(str); str_w >= box.w; str_w = getTextWidth(str))
-        str[strlen(str)-1] = '\0';
+    // one last check it fits within box
+    (void) maxStringW (str, box.w-2);
 }
 
 /* show the contest menu knowing s is within box.
@@ -265,27 +277,40 @@ static bool runContestMenu (const SCoord &s, const SBox &box)
     }
 
     // decide which menu items to show
-    MenuFieldType title_mft = cep ? MENU_LABEL : MENU_IGNORE;
+    MenuFieldType cname_mft = cep ? MENU_LABEL : MENU_IGNORE;
+    MenuFieldType dates_mft = cep ? MENU_IGNORE : MENU_TOGGLE;
+    MenuFieldType detz_mft = cep ? MENU_IGNORE : MENU_TOGGLE;
     MenuFieldType alarm_mft = cep && starts_in_future ? MENU_TOGGLE : MENU_IGNORE;
-    MenuFieldType showdtz_mft = cep ? MENU_IGNORE : MENU_TOGGLE;
 
 #if defined(_USE_FB0)
-    MenuFieldType web_mft = MENU_IGNORE;
+    // FB0 is not running a browser
+    MenuFieldType cpage_mft = MENU_IGNORE;
+    MenuFieldType weekpage_mft = MENU_IGNORE;
 #else
-    MenuFieldType web_mft = cep ? MENU_TOGGLE : MENU_IGNORE;
+    MenuFieldType cpage_mft = cep ? MENU_TOGGLE : MENU_IGNORE;
+    MenuFieldType weekpage_mft = cep ? MENU_IGNORE : MENU_TOGGLE;
 #endif
 
+    // handy mitems[] offset names
+    enum {
+        CM_CNAME,
+        CM_SHOW_DATES,
+        CM_USE_DE_TZ,
+        CM_SET_ALARM,
+        CM_SHOW_CTST_PAGE,
+        CM_SHOW_WEEK_PAGE,
+    };
 
     // build menu
     MenuItem mitems[] = {
-        {title_mft,    false,         0, indent, cname, 0},                        // 0
-        {showdtz_mft,  show_date,     1, indent, "Show dates", 0},                 // 1
-        {showdtz_mft,  show_detz,     2, indent, "Use DE TZ", 0},                  // 2
-        {alarm_mft,    alarm_is_set,  3, indent, "Set alarm", 0},                  // 3
-        {web_mft,      false,         4, indent, "Show web page", 0},              // 4
+        {cname_mft,    false,         0, indent, cname, 0},
+        {dates_mft,    show_date,     1, indent, "Show dates", 0},
+        {detz_mft,     show_detz,     2, indent, "Use DE TZ", 0},
+        {alarm_mft,    alarm_is_set,  3, indent, "Set alarm", 0},
+        {cpage_mft,    false,         4, indent, "Show web page", 0},
+        {weekpage_mft, false,         5, indent, "Show 8-day page", 0},
     };
     const int n_mi = NARRAY(mitems);
-
 
     // boxes
     const uint16_t menu_x = box.x + menu_gap;
@@ -300,15 +325,15 @@ static bool runContestMenu (const SCoord &s, const SBox &box)
     if (runMenu (menu)) {
 
         // check for show_date change
-        if (mitems[1].set != show_date) {
-            show_date = mitems[1].set;
+        if (mitems[CM_SHOW_DATES].set != show_date) {
+            show_date = mitems[CM_SHOW_DATES].set;
             saveContestNV();
             full_redo = true;   // requires ScrollState reset
         }
 
         // check for TZ change
-        if (mitems[2].set != show_detz) {
-            show_detz = mitems[2].set;
+        if (mitems[CM_USE_DE_TZ].set != show_detz) {
+            show_detz = mitems[CM_USE_DE_TZ].set;
             saveContestNV();
             full_redo = true;   // requires new formatTimeLine()
         }
@@ -316,17 +341,62 @@ static bool runContestMenu (const SCoord &s, const SBox &box)
         if (cep) {
 
             // check alarm state change
-            if (mitems[3].set != alarm_is_set)
-                setOneTimeAlarmState (mitems[3].set ? ALMS_ARMED : ALMS_OFF, !show_detz, cep->start_t);
+            if (mitems[CM_SET_ALARM].set != alarm_is_set)
+                setOneTimeAlarmState (mitems[CM_SET_ALARM].set ? ALMS_ARMED : ALMS_OFF, !show_detz,
+                                                                cep->start_t, cname);
 
-            // open web page if desired
-            if (mitems[4].set)
+            // open contest web page if desired
+            if (mitems[CM_SHOW_CTST_PAGE].set)
                 openURL (cep->url);
+
+        } else {
+
+            // open 8-day web page if desired
+            if (mitems[CM_SHOW_WEEK_PAGE].set)
+                openURL (week_url);
         }
     }
 
     // return whether redo is required
     return (full_redo);
+}
+
+/* qsort-style comparison to sort by in decreasing start time.
+ * this puts the first (smallest time) contest to start at the end of the array, as expected by SrollState.
+ */
+static int qsContestStart (const void *v1, const void *v2)
+{
+    return (((ContestEntry*)v2)->start_t - ((ContestEntry*)v1)->start_t);
+}
+
+/* scrub the given contest title IN PLACE to fit within the given box
+ * N.B. we assume desired font is already selected.
+ */
+static void scrubContestTitleLine (char *line, const SBox &box)
+{
+    // look for a few common phases
+    char *phrase;
+    if ((phrase = strstr (line, "Parks on the Air")) != NULL)
+        strcpy (phrase, "POTA");
+
+    // keep chopping off at successive right-most space until fits within box
+    uint16_t lw;                                        // line width in pixels
+    while ((lw = getTextWidth (line)) >= box.w) {
+        char *right_space = strrchr (line, ' ');
+        if (right_space)
+            *right_space = '\0';                        // EOS now at right-most space
+        else
+            break;                                      // still too long but no more spaces to chop
+    }
+
+    // always chop off any trailing punct char
+    size_t ll = strlen (line);                          // line length in chars
+    if (ll > 0 && ispunct(line[ll-1]))
+        line[--ll] = '\0';
+
+    // well just hack off if still too long
+    while (getTextWidth (line) >= box.w)
+        line[--ll] = '\0';
 }
 
 /* collect Contest info into the contests[] array.
@@ -337,25 +407,19 @@ static bool retrieveContests (const SBox &box)
     WiFiClient ctst_client;
     bool ok = false;
 
-    // get date state
+    // insure date state is up to date
     loadContestNV();
 
     // download and load contests[]
-    Serial.println(contest_page);
-    if (wifiOk() && ctst_client.connect(backend_host, backend_port)) {
+    FILE *fp = openCachedFile (contests_fn, contests_page, CONTESTS_MAXAGE, CONTESTS_MINSIZ);
+
+    if (fp) {
 
         // look alive
         updateClocks(false);
 
         // handy UTC
         time_t now = myNow();
-
-        // fetch page and skip header
-        httpHCGET (ctst_client, backend_host, contest_page);
-        if (!httpSkipHeader (ctst_client)) {
-            Serial.printf ("CTS: %s failed\n", contest_page);
-            goto out;
-        }
 
         // reset contests and credit
         for (int i = 0; i < cts_ss.n_data; i++) {
@@ -370,7 +434,7 @@ static bool retrieveContests (const SBox &box)
         credit = NULL;
 
         // init scroller and max data size. max_vis is half the number of rows if showing date too.
-        cts_ss.init ((box.h - START_DY)/CONTEST_DY, 0, 0);      // max_vis, top_vis, n_data
+        cts_ss.init ((box.h - START_DY)/CONTEST_DY, 0, 0, cts_ss.DIR_TOPDOWN);
         if (show_date)
             cts_ss.max_vis /= 2;
 
@@ -378,10 +442,11 @@ static bool retrieveContests (const SBox &box)
         char line1[100], line2[100];
 
         // first line is credit
-        if (!getTCPLine (ctst_client, line1, sizeof(line1), NULL)) {
-            Serial.printf ("CTS: %s no credit line\n", contest_page);
+        if (!fgets (line1, sizeof(line1), fp)) {
+            Serial.printf ("CTS: %s no credit line\n", contests_fn);
             goto out;
         }
+        chompString (line1);
         credit = strdup (line1);
 
         // consider transaction is ok if get at least the credit message
@@ -391,8 +456,12 @@ static bool retrieveContests (const SBox &box)
         selectFontStyle (LIGHT_FONT, FAST_FONT);
 
         // read 2 lines per contest: info and url
-        while (getTCPLine (ctst_client, line1, sizeof(line1), NULL)
-                                        && getTCPLine (ctst_client, line2, sizeof(line2), NULL)) {
+        while (fgets (line1, sizeof(line1), fp) && fgets (line2, sizeof(line2), fp)) {
+
+            // chomp
+            chompString (line1);
+            chompString (line2);
+
             if (debugLevel (DEBUG_CONTESTS, 1))
                 Serial.printf ("CTS line %d: %s\n%s\n", cts_ss.n_data, line1, line2);
 
@@ -409,10 +478,11 @@ static bool retrieveContests (const SBox &box)
                 continue;
             }
 
-            // skip if already over
+            // skip if contest is already over
             time_t end_t = atol(ut2);
             if (now > end_t) {
-                Serial.printf ("CTS %s is already passed %ld\n", title, (long)end_t);
+                Serial.printf ("CTS %s is already passed %s %d %02d:%02d Z\n", title,
+                                    monthShortStr(month(end_t)), day(end_t), hour(end_t), minute(end_t));
                 continue;
             }
 
@@ -424,6 +494,7 @@ static bool retrieveContests (const SBox &box)
             if (!contests)
                 fatalError ("No memory for %d contests", cts_ss.n_data+1);
             ContestEntry &ce = contests[cts_ss.n_data++];
+            memset (&ce, 0, sizeof(ContestEntry));
 
             // save times, title and url 
             if (debugLevel (DEBUG_CONTESTS, 2)) {
@@ -445,35 +516,40 @@ static bool retrieveContests (const SBox &box)
 
 out:
 
-    Serial.printf ("CTS: Found %d\n", cts_ss.n_data);
+    if (ok)
+        qsort (contests, cts_ss.n_data, sizeof(ContestEntry), qsContestStart);
 
-    ctst_client.stop();
-
+    Serial.printf ("CTS: found %d in %s\n", cts_ss.n_data, contests_fn);
+    fclose (fp);
     return (ok);
 }
 
-/* remove contests that are over and reset display if any were removed.
+/* remove contests that are over.
+ * return whether any such or any have just become active.
  */
-static bool rmPastContests (void)
+static bool checkActiveContests (void)
 {
     bool any_past = false;
+    bool newly_active = false;
     time_t now = myNow();
 
     for (int i = 0; i < cts_ss.n_data; i++) {
         ContestEntry *cp = &contests[i];
         if (cp->end_t <= now) {
             memmove (cp, cp+1, (--cts_ss.n_data - i) * sizeof(ContestEntry));
+            i -= 1;                             // examine new [i] again next loop
             any_past = true;
+        } else if (cp->start_t <= now && !cp->was_active) {
+            cp->was_active = true;
+            newly_active = true;
         }
     }
 
     if (any_past)
         cts_ss.scrollToNewest();
 
-    return (any_past);
+    return (any_past || newly_active);
 }
-
-
 
 /* collect Contest info into the contests[] array and show in the given pane box
  */
@@ -496,12 +572,15 @@ bool updateContests (const SBox &box, bool fresh)
         retrieve_hour = hour();
 
         ok = retrieveContests (box);
-        cts_ss.scrollToNewest();
+        if (ok) {
+            cts_ss.scrollToNewest();
+            fresh = true;
+        }
     }
 
     if (ok) {
 
-        if (rmPastContests() || fresh)
+        if (checkActiveContests() || fresh)     // always check regardless of fresh
             drawContestsPane (box);
 
     } else {
@@ -535,8 +614,6 @@ bool checkContestsTouch (const SCoord &s, const SBox &box)
         // run the menu, then minimal update
         if (runContestMenu (s, box))
             scheduleNewPlot (PLOT_CH_CONTESTS);
-        else
-            drawContestsPane (box);
 
         // ours regardless of menu outcome
         return (true);
@@ -546,51 +623,19 @@ bool checkContestsTouch (const SCoord &s, const SBox &box)
     return (false);
 }
 
-/* scrub the given contest title IN PLACE to fit within the given box
- * N.B. we assume desired font is already selected.
+/* return contests to caller
+ * N.B. caller must free both lists and their contents iff we return > 0.
  */
-void scrubContestTitleLine (char *line, const SBox &box)
+int getContests (char **&titles, char **&dates)
 {
-    // look for a few common phases
-    char *phrase;
-    if ((phrase = strstr (line, "Parks on the Air")) != NULL)
-        strcpy (phrase, "POTA");
-
-    // keep chopping off at successive right-most space until fits within box
-    uint16_t lw;                                        // line width in pixels
-    while ((lw = getTextWidth (line)) >= box.w) {
-        char *right_space = strrchr (line, ' ');
-        if (right_space)
-            *right_space = '\0';                        // EOS now at right-most space
-        else
-            break;                                      // still too long but no more spaces to chop
+    if (cts_ss.n_data > 0) {
+        titles = (char **) malloc (cts_ss.n_data * sizeof(const char *));
+        dates = (char **) malloc (cts_ss.n_data * sizeof(const char *));
+        for (int i = 0; i < cts_ss.n_data; i++) {
+            titles[i] = strdup (contests[i].title);
+            dates[i] = strdup (contests[i].date_str);
+        }
     }
 
-    // always chop off any trailing punct char
-    size_t ll = strlen (line);                          // line length in chars
-    if (ll > 0 && ispunct(line[ll-1]))
-        line[--ll] = '\0';
-
-    // well just hack off if still too long
-    while (getTextWidth (line) >= box.w)
-        line[--ll] = '\0';
-}
-
-/* return title of contest with matching time, if any.
- */
-const char *getAlarmedContestTitle (time_t t)
-{
-    for (int i = 0; i < cts_ss.n_data; i++)
-        if (contests[i].start_t == t)
-            return (contests[i].title);
-    return (NULL);
-}
-
-/* return contests to caller
- */
-int getContests (const char **credp, const ContestEntry **cepp)
-{
-    *credp = credit;
-    *cepp = contests;
     return (cts_ss.n_data);
 }
