@@ -21,5 +21,5 @@ $ ./result/bin/hamclock-web-2400x1440 -h
 ```
 
 ```
-$ ./result/bin/hamclock-web-2400x1440 -b localhost -f on
+$ ./result/bin/hamclock-web-2400x1440 -f on
 ```

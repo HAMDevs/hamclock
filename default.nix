@@ -6,8 +6,8 @@ pkgs.stdenv.mkDerivation {
     pkgs.fetchFromGitHub {
       owner = "earldouglas";
       repo = "hamclock";
-      rev = "4.12";
-      sha256 = "sha256-NLTFSz7JqdbxGDQXe5CfYAcTvhidKURq2Q+CXN3BFoA=";
+      rev = "4.21";
+      sha256 = "sha256-q4LDRen6wuhXtvDY0Y9iugPOFUaI0DpHMAsqBFnHWB0=";
     };
 
   nativeBuildInputs = [
