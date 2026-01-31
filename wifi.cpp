@@ -2,11 +2,42 @@
  */
 
 #include "HamClock.h"
+#include <stdlib.h>
 
 
 // host name and port of backend server
-const char *backend_host = "clearskyinstitute.com";
-int backend_port = 80;
+static char backend_host_buf[128];
+const char *backend_host = backend_host_buf;
+int backend_port = 0;
+
+static void initBackendConfig()
+{
+#if defined(MOCK_BACKEND)
+    const char *def_host = "localhost";
+    const int def_port = 8080;
+#else
+    const char *def_host = "clearskyinstitute.com";
+    const int def_port = 80;
+#endif
+
+    quietStrncpy(backend_host_buf, def_host, sizeof(backend_host_buf));
+    backend_host = backend_host_buf;
+    backend_port = def_port;
+
+#if defined(_IS_UNIX)
+    const char *env_host = getenv("HAMCLOCK_BACKEND_HOST");
+    const char *env_port = getenv("HAMCLOCK_BACKEND_PORT");
+    if (env_host && env_host[0]) {
+        quietStrncpy(backend_host_buf, env_host, sizeof(backend_host_buf));
+        backend_host = backend_host_buf;
+    }
+    if (env_port && env_port[0]) {
+        int p = atoi(env_port);
+        if (p > 0 && p < 65536)
+            backend_port = p;
+    }
+#endif
+}
 
 // IP where server thinks we came from
 char remote_addr[16];                           // INET_ADDRSTRLEN
@@ -417,6 +448,7 @@ void initSys()
     // "Skip" tooltip text
     static const char skip_ttt[] = "click to proceed immediately to HamClock";
 
+    initBackendConfig();
 
     // insure core_map is defined -- N.B. before initWiFi calls sendUserAgent()
     initCoreMaps();
